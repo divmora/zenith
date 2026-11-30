@@ -68,8 +68,14 @@ compatible. Only `pkg/` is public; everything in `internal/` is free to change.
 - **No secrets reach the model's tools.** Commands run with a scrubbed environment; API keys and git tokens
   are read only by the CLI itself.
 - **zenith verifies, not the model.** After finish, zenith runs the checks itself (baseline first, so
-  pre-existing failures don't block), sends new failures back for up to --max-fix-attempts rounds, then
-  fails the run. Never let a model's "tests pass" claim stand in for this.
+  pre-existing failures of detected checks don't block), sends new failures back for up to
+  --max-fix-attempts rounds of --max-fix-steps calls each, then fails the run. `--verify` checks are
+  required; a check that can't run (126/127) verifies nothing. `Result.Verified` is the only "it works"
+  signal; never let a model's "tests pass" claim stand in for it.
+- **Every commit says what was checked.** Stopped runs get checked anyway, a generated summary and an
+  UNVERIFIED note; artefacts are excluded; added lines are scanned for credentials (publish refuses them).
+- **Secrets stay out of output files.** Everything emitted goes through the harness's redactor (`internal/secrets`);
+  add new event fields to `redactEvent` and `redactResult`.
 - **Compaction keeps the history valid.** The first message (task) and the last messages stay; roles alternate;
   every tool result follows its call. `alternates()` in the tests checks this; keep it passing.
 - **Planning is read-only.** The plan phase offers only read_file, list_files, grep and propose_plan, creates no

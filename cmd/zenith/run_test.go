@@ -296,3 +296,54 @@ func TestVerifyFlags(t *testing.T) {
 		t.Errorf("result: %v %+v", err, res)
 	}
 }
+
+// Issue #19: a usage error still writes a result file when --result is given.
+func TestUsageErrorWritesResult(t *testing.T) {
+	dir := gitRepo(t)
+	if err := os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "result.json")
+	script(llmtest.Text("unused"))
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"run", "--task", "x", "--workspace", dir, "--model", "fake:m", "--result", out, "--quiet"}, &stdout, &stderr)
+	if code != protocol.ExitUsage {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	var res protocol.Result
+	data, err := os.ReadFile(out)
+	if err != nil || json.Unmarshal(data, &res) != nil {
+		t.Fatalf("no result file: %v %s", err, data)
+	}
+	if res.Status != protocol.StatusUsageError || !strings.Contains(res.Error, "uncommitted changes") || res.Status.ExitCode() != protocol.ExitUsage {
+		t.Errorf("result = %+v", res)
+	}
+}
+
+// Issue #17: --events-level summary leaves tool and check output out.
+func TestEventsLevelSummary(t *testing.T) {
+	dir := gitRepo(t)
+	out := t.TempDir()
+	script(
+		llmtest.Call("1", "run_command", map[string]any{"command": "echo visible-output-marker"}),
+		llmtest.Call("2", "finish", map[string]any{"summary": "ok", "success": true}),
+	)
+	events := filepath.Join(out, "e.jsonl")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"run", "--task", "x", "--workspace", dir, "--model", "fake:m", "--verify", "echo check-output-marker",
+		"--events", events, "--events-level", "summary", "--result", filepath.Join(out, "r.json"), "--quiet"}, &stdout, &stderr)
+	if code != protocol.ExitDone {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	data, _ := os.ReadFile(events)
+	if strings.Contains(string(data), "visible-output-marker\\n") || strings.Contains(string(data), "check-output-marker\\n") {
+		t.Errorf("summary events contain output:\n%s", data)
+	}
+	if !strings.Contains(string(data), `"type":"tool_result"`) {
+		t.Error("tool_result events should still be there")
+	}
+	var stderr2 bytes.Buffer
+	if code := run([]string{"run", "--task", "x", "--workspace", dir, "--model", "fake:m", "--events-level", "verbose"}, &stdout, &stderr2); code != protocol.ExitUsage {
+		t.Errorf("bad --events-level accepted: exit %d", code)
+	}
+}

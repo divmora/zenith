@@ -39,11 +39,28 @@ zenith resume --checkpoint /tmp/plan.json --approve --note "Name the helper clam
 
 After the agent says it is done, zenith runs the project's own checks (`make test`, `go test`, `npm test`, ...;
 override with `--verify CMD`) and sends failures back to the agent to fix (`--max-fix-attempts`, default 3).
-Checks that already failed before the change don't count against it. Long runs are compacted to fit
-`--context-tokens`.
+Each fix round gets `--max-fix-steps` model calls (default 15) before zenith checks again and counts the attempt.
+
+- Detected checks that already failed before the change don't block the run, but it is then **not verified**.
+  Checks given with `--verify` are required: they always have to pass.
+- A check that can't run at all (command not found) verified nothing. A required one fails the run.
+- The result's `verified` field is true only when every check ran and passed on the committed work. Read it
+  rather than the agent's summary.
+- A run that stops early (budget, timeout, model failure) still commits its work as `zenith (incomplete)`, with
+  the checks run on it, a generated summary and `UNVERIFIED` in the commit message.
+- Files in a language with no toolchain in the sandbox are listed in `uncovered_files`; the agent is told
+  which toolchains exist.
+
+Long runs are compacted to fit `--context-tokens`; when the provider doesn't cache prompts, old tool output is
+trimmed sooner. Without `--worktree`, your checkout is switched back to its branch at the end; the work stays on
+the `zenith/` branch, and a branch that got no commit is deleted.
 
 Progress goes to stderr; the result JSON to stdout (or `--result FILE`); `--events FILE` writes one JSON event
-per line. Exit codes: 0 done, 10 awaiting approval, 20 budget exceeded, 30 failed, 1 internal error, 2 usage.
+per line (`--events-level summary` leaves out tool and check output). Secret values are replaced with
+`[REDACTED]` in events and the result (`--no-redact` to keep them). `steps` counts the model calls of this
+invocation; `usage.model_calls` counts the whole task, including planning. Exit codes: 0 done, 10 awaiting
+approval, 20 budget exceeded, 30 failed, 1 internal error, 2 usage (with `--result`, a result with status
+`usage_error` is still written).
 
 ### Open the pull request
 
@@ -59,7 +76,8 @@ It pushes the commit zenith verified to the run's branch over HTTPS and opens a 
 on GitLab) against the run's base branch, or the default branch if the remote doesn't have it. The
 description says an agent wrote it and lists the agent's summary, files, the checks zenith ran (before and
 after), and the commands the agent ran; @mentions and GitLab quick actions in it are neutralised. Running it
-again reports the pull request that is already open. Other flags: `--remote URL` (default: `origin`),
+again reports the pull request that is already open. An unverified run opens as a draft, and a commit with
+lines that look like credentials (`secret_findings`) is refused without `--allow-secrets`. Other flags: `--remote URL` (default: `origin`),
 `--base`, `--title`, `--draft`, `--allow-incomplete` (a failed run, as a draft), `--platform` and `--api-url`
 for GitHub Enterprise and self-managed GitLab.
 

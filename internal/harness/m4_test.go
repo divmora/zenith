@@ -100,7 +100,7 @@ func TestVerifyGivesUpAfterMaxAttempts(t *testing.T) {
 	if res.Status != protocol.StatusFailed || !strings.Contains(res.Error, "verification failed after 1 fix attempt(s): make test") {
 		t.Fatalf("result = %+v", res)
 	}
-	if !strings.HasPrefix(gitRun(t, dir, "log", "-1", "--format=%s"), "zenith (incomplete)") {
+	if !strings.HasPrefix(gitRun(t, dir, "log", "-1", "--format=%s", res.CommitSHA), "zenith (incomplete)") {
 		t.Error("failed verification should commit as incomplete")
 	}
 	if model.Remaining() != 0 {

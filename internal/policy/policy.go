@@ -145,6 +145,8 @@ func CommandEnv(extra []string) []string {
 		"CI=true",
 		"ZENITH=1",
 		"GIT_TERMINAL_PROMPT=0",
+		// Keep tool artefacts out of the work tree (issue #16).
+		"PYTHONDONTWRITEBYTECODE=1",
 		"GIT_PAGER=cat",
 		"PAGER=cat",
 		"NO_COLOR=1",

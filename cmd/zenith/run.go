@@ -64,6 +64,9 @@ type runFlags struct {
 	verify                           multiFlag
 	noVerify                         bool
 	maxFixAttempts, contextTokens    int
+	maxFixSteps                      int
+	noRedact                         bool
+	eventsLevel                      string
 	checkTimeout                     time.Duration
 	verbose                          bool
 	passEnv                          string
@@ -85,6 +88,9 @@ func commonFlags(fs *flag.FlagSet, f *runFlags) {
 	fs.Var(&f.verify, "verify", "check command zenith runs after the agent finishes (repeatable; default: detected from the project, e.g. make test)")
 	fs.BoolVar(&f.noVerify, "no-verify", false, "don't run checks after the agent finishes")
 	fs.IntVar(&f.maxFixAttempts, "max-fix-attempts", 3, "times failing checks go back to the agent to fix (0 = report only)")
+	fs.IntVar(&f.maxFixSteps, "max-fix-steps", 15, "model calls one fix round may use before zenith checks again and counts the attempt (0 = no limit)")
+	fs.BoolVar(&f.noRedact, "no-redact", false, "keep secret values in events and the result (by default they are replaced with [REDACTED])")
+	fs.StringVar(&f.eventsLevel, "events-level", "full", "what --events records: full, or summary (no tool or check output)")
 	fs.DurationVar(&f.checkTimeout, "check-timeout", 10*time.Minute, "timeout for each check command")
 	fs.IntVar(&f.contextTokens, "context-tokens", 128_000, "the model's context window; the conversation is compacted before 75% of it")
 	fs.BoolVar(&f.quiet, "quiet", false, "no progress on stderr")
@@ -127,38 +133,38 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	var p *persona.Persona
 	switch {
 	case f.persona != "" && f.personaFile != "":
-		return usageErr(stderr, "use --persona or --persona-file, not both")
+		return f.fail(stderr, "use --persona or --persona-file, not both")
 	case f.persona != "":
 		got, err := persona.Get(f.persona)
 		if err != nil {
-			return usageErr(stderr, "%v", err)
+			return f.fail(stderr, "%v", err)
 		}
 		p = &got
 	case f.personaFile != "":
 		got, err := persona.Load(f.personaFile)
 		if err != nil {
-			return usageErr(stderr, "%v", err)
+			return f.fail(stderr, "%v", err)
 		}
 		p = &got
 	}
 	if p != nil && f.task == "" && f.taskFile == "" {
 		f.task = p.Task
 		if f.task == "" {
-			return usageErr(stderr, "persona %s has no default task; pass --task", p.Name)
+			return f.fail(stderr, "persona %s has no default task; pass --task", p.Name)
 		}
 	}
 	task, err := readTask(f.task, f.taskFile)
 	if err != nil {
-		return usageErr(stderr, "%v", err)
+		return f.fail(stderr, "%v", err)
 	}
 	if p != nil {
 		f.personaInfo = p.Info()
 	}
 	if f.noVerify && len(f.verify) > 0 {
-		return usageErr(stderr, "use --verify or --no-verify, not both")
+		return f.fail(stderr, "use --verify or --no-verify, not both")
 	}
 	if f.approvePlan && f.checkpoint == "" {
-		return usageErr(stderr, "--approve-plan needs --checkpoint FILE")
+		return f.fail(stderr, "--approve-plan needs --checkpoint FILE")
 	}
 	return execute(f, task, nil, stdout, stderr)
 }
@@ -196,24 +202,24 @@ func cmdResume(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	if f.checkpoint == "" {
-		return usageErr(stderr, "--checkpoint is required")
+		return f.fail(stderr, "--checkpoint is required")
 	}
 	if f.feedbackFile != "" {
 		fb, err := readTask(f.feedback, f.feedbackFile)
 		if err != nil {
-			return usageErr(stderr, "feedback: %v", err)
+			return f.fail(stderr, "feedback: %v", err)
 		}
 		f.feedback = fb
 	}
 	if f.approve == (strings.TrimSpace(f.feedback) != "") {
-		return usageErr(stderr, "pass exactly one of --approve or --feedback")
+		return f.fail(stderr, "pass exactly one of --approve or --feedback")
 	}
 	if f.notes != "" && !f.approve {
-		return usageErr(stderr, "--note goes with --approve; use --feedback to ask for a new plan")
+		return f.fail(stderr, "--note goes with --approve; use --feedback to ask for a new plan")
 	}
 	cp, err := harness.LoadCheckpoint(f.checkpoint)
 	if err != nil {
-		return usageErr(stderr, "%v", err)
+		return f.fail(stderr, "%v", err)
 	}
 	if f.model == "" {
 		f.model = cp.Model
@@ -224,15 +230,18 @@ func cmdResume(args []string, stdout, stderr io.Writer) int {
 // execute runs a task (new or resumed) and reports the result.
 func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io.Writer) int {
 	if f.model == "" {
-		return usageErr(stderr, "no model: pass --model provider:model or set ZENITH_MODEL (providers: %s)", strings.Join(llm.Providers(), ", "))
+		return f.fail(stderr, "no model: pass --model provider:model or set ZENITH_MODEL (providers: %s)", strings.Join(llm.Providers(), ", "))
+	}
+	if f.eventsLevel != "full" && f.eventsLevel != "summary" {
+		return f.fail(stderr, "--events-level must be full or summary")
 	}
 	ws, err := policy.NewWorkspace(f.workspace)
 	if err != nil {
-		return usageErr(stderr, "%v", err)
+		return f.fail(stderr, "%v", err)
 	}
 	for _, p := range []string{f.events, f.result, f.checkpoint} {
 		if insideWorkspace(ws.Root, p) {
-			return usageErr(stderr, "%s is inside the workspace; it would be committed with the result. Write it elsewhere.", p)
+			return f.fail(stderr, "%s is inside the workspace; it would be committed with the result. Write it elsewhere.", p)
 		}
 	}
 
@@ -246,14 +255,14 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 	for _, spec := range strings.Split(f.model, ",") {
 		cfg, err := llm.ParseSpec(spec)
 		if err != nil {
-			return usageErr(stderr, "%v", err)
+			return f.fail(stderr, "%v", err)
 		}
 		cfg.Region = os.Getenv("AWS_REGION")
 		cfgs = append(cfgs, cfg)
 	}
 	model, err := llm.NewChain(cfgs, logger)
 	if err != nil {
-		return usageErr(stderr, "%v", err)
+		return f.fail(stderr, "%v", err)
 	}
 
 	// Event sinks.
@@ -271,7 +280,13 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 	}
 	if eventsOut != nil {
 		enc := json.NewEncoder(eventsOut)
-		sinks = append(sinks, func(e protocol.Event) { _ = enc.Encode(e) })
+		summary := f.eventsLevel == "summary"
+		sinks = append(sinks, func(e protocol.Event) {
+			if summary {
+				e = withoutOutput(e)
+			}
+			_ = enc.Encode(e)
+		})
 	}
 	var prog *progress
 	if !f.quiet {
@@ -299,6 +314,8 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 		Verify:         f.verify.list(),
 		NoVerify:       f.noVerify,
 		MaxFixAttempts: fixAttempts(f.maxFixAttempts),
+		MaxFixSteps:    fixSteps(f.maxFixSteps),
+		NoRedact:       f.noRedact,
 		CheckTimeout:   f.checkTimeout,
 		ContextTokens:  f.contextTokens,
 		Worktree:       f.worktree || f.worktreeDir != "",
@@ -326,7 +343,7 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 	res, err := harness.Run(ctx, cfg)
 	var setupErr *harness.SetupError
 	if errors.As(err, &setupErr) {
-		return usageErr(stderr, "%v", setupErr.Err)
+		return f.fail(stderr, "%v", setupErr.Err)
 	}
 	if res == nil {
 		return internalErr(stderr, "%v", err)
@@ -363,6 +380,61 @@ func (m multiFlag) list() []string {
 }
 
 // fixAttempts maps the flag (0 = none) to the harness (0 = default, <0 = none).
+// fixSteps maps the flag (0 = no limit) to the harness (negative = none).
+func fixSteps(n int) int {
+	if n <= 0 {
+		return -1
+	}
+	return n
+}
+
+// withoutOutput drops tool and check output from an event (--events-level summary).
+func withoutOutput(e protocol.Event) protocol.Event {
+	if e.Tool != nil && e.Tool.Output != "" {
+		t := *e.Tool
+		t.Output = ""
+		e.Tool = &t
+	}
+	if e.Check != nil && e.Check.Output != "" {
+		c := *e.Check
+		c.Output = ""
+		e.Check = &c
+	}
+	if e.Result != nil && len(e.Result.Checks) > 0 {
+		r := *e.Result
+		r.Checks = make([]protocol.Check, len(e.Result.Checks))
+		for i, c := range e.Result.Checks {
+			c.Output = ""
+			r.Checks[i] = c
+		}
+		e.Result = &r
+	}
+	return e
+}
+
+// fail reports a usage error. With --result, it also writes a minimal
+// result (status usage_error), so scripts that always read the result file
+// have something to parse (issue #19). A result path inside the workspace
+// is never written.
+func (f *runFlags) fail(w io.Writer, format string, a ...any) int {
+	msg := fmt.Sprintf(format, a...)
+	if f.result != "" {
+		root := f.workspace
+		if abs, err := filepath.Abs(root); err == nil {
+			root = abs
+			if real, err := filepath.EvalSymlinks(abs); err == nil {
+				root = real
+			}
+		}
+		if !insideWorkspace(root, f.result) {
+			res := protocol.Result{V: protocol.Version, Status: protocol.StatusUsageError, Error: msg, Task: f.task, FinishedAt: time.Now().UTC()}
+			data, _ := json.MarshalIndent(res, "", "  ")
+			_ = os.WriteFile(f.result, append(data, '\n'), 0o644)
+		}
+	}
+	return usageErr(w, "%s", msg)
+}
+
 func fixAttempts(n int) int {
 	if n <= 0 {
 		return -1

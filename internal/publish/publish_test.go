@@ -296,6 +296,9 @@ func TestPublishRefuses(t *testing.T) {
 		"no token":  {func(*protocol.Result) {}, "", "GITHUB_TOKEN"},
 		"unknown":   {func(r *protocol.Result) { r.CommitSHA = strings.Repeat("a", 40) }, "t", "not in"},
 		"same base": {func(r *protocol.Result) { r.BaseBranch = ""; r.Branch = "main" }, "t", "both main"},
+		"secrets": {func(r *protocol.Result) {
+			r.SecretFindings = []protocol.SecretFinding{{Path: "debug-env.txt", Line: 2, Rule: "AWS access key ID"}}
+		}, "t", "debug-env.txt:2 (AWS access key ID)"},
 	}
 	for name, c := range cases {
 		if err := run(c.mut, c.token); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -382,5 +385,24 @@ func TestBodyFencesAndLimits(t *testing.T) {
 	}
 	if got := tableCode("a | b"); got != "`a \\| b`" {
 		t.Errorf("tableCode = %q", got)
+	}
+}
+
+// Issues #12 and #14: an unverified result says so at the top of the
+// description, and warnings are listed.
+func TestBodyUnverifiedAndWarnings(t *testing.T) {
+	res, _, _ := repoWithRun(t)
+	no := false
+	res.Verified = &no
+	res.UncoveredFiles = []string{"api/a.php"}
+	res.Warnings = []string{"checks that could not run, so the change is not verified: python -m pytest -q"}
+	body := Body(res, "main", 65000)
+	for _, want := range []string{"**Not verified:**", "## Warnings", "1 changed file(s) are in a language with no toolchain", "could not run"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body lacks %q:\n%s", want, body)
+		}
+	}
+	if err := Check(res, false, false); err != nil {
+		t.Errorf("an unverified done run is publishable (as a draft): %v", err)
 	}
 }

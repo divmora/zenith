@@ -31,7 +31,10 @@ type Options struct {
 	Draft  bool
 	// AllowIncomplete publishes a run that did not finish (always as a draft).
 	AllowIncomplete bool
-	HTTPClient      *http.Client
+	// AllowSecrets publishes a commit even though zenith found added
+	// lines that look like credentials (Result.SecretFindings).
+	AllowSecrets bool
+	HTTPClient   *http.Client
 	// PushProtocol overrides the transport (tests push to file://).
 	PushProtocol string
 	// Log receives progress lines; nil discards them.
@@ -56,7 +59,7 @@ type Outcome struct {
 var ErrNotPublishable = errors.New("nothing to publish")
 
 // Check reports whether res can be published.
-func Check(res *protocol.Result, allowIncomplete bool) error {
+func Check(res *protocol.Result, allowIncomplete, allowSecrets bool) error {
 	switch {
 	case res.Status == protocol.StatusAwaitingApproval:
 		return fmt.Errorf("%w: the plan is awaiting approval; run `zenith resume --approve` first", ErrNotPublishable)
@@ -64,6 +67,13 @@ func Check(res *protocol.Result, allowIncomplete bool) error {
 		return fmt.Errorf("%w: the run made no changes", ErrNotPublishable)
 	case res.Status != protocol.StatusDone && !allowIncomplete:
 		return fmt.Errorf("%w: the run ended with status %s; pass --allow-incomplete to open a draft anyway", ErrNotPublishable, res.Status)
+	case len(res.SecretFindings) > 0 && !allowSecrets:
+		var where []string
+		for _, f := range res.SecretFindings {
+			where = append(where, fmt.Sprintf("%s:%d (%s)", f.Path, f.Line, f.Rule))
+		}
+		return fmt.Errorf("%w: the commit adds lines that look like credentials: %s; remove them, or pass --allow-secrets if they are not real",
+			ErrNotPublishable, strings.Join(where, ", "))
 	}
 	return nil
 }
@@ -74,14 +84,14 @@ func Check(res *protocol.Result, allowIncomplete bool) error {
 // branch has moved since.
 func Publish(ctx context.Context, o Options) (*Outcome, error) {
 	res := o.Result
-	if err := Check(res, o.AllowIncomplete); err != nil {
+	if err := Check(res, o.AllowIncomplete, o.AllowSecrets); err != nil {
 		return nil, err
 	}
 	log := o.Log
 	if log == nil {
 		log = func(string) {}
 	}
-	draft := o.Draft || res.Status != protocol.StatusDone
+	draft := o.Draft || res.Status != protocol.StatusDone || (res.Verified != nil && !*res.Verified)
 	git := gitx.Git{Dir: o.Dir}
 	if _, err := git.Run(ctx, "cat-file", "-e", res.CommitSHA+"^{commit}"); err != nil {
 		return nil, fmt.Errorf("commit %s is not in %s; point --workspace at the repository the run used", short(res.CommitSHA), o.Dir)
@@ -165,6 +175,8 @@ func Body(res *protocol.Result, base string, limit int) string {
 			b.WriteString(" " + oneLine(res.Error, 300))
 		}
 		b.WriteString("\n\n")
+	} else if res.Verified != nil && !*res.Verified {
+		b.WriteString("> **Not verified:** zenith's checks did not all pass on this commit (see Checks below), whatever the summary says.\n\n")
 	}
 	if s := strings.TrimSpace(res.Summary); s != "" {
 		b.WriteString("## Summary\n\n" + clip(s, 20000) + "\n\n")
@@ -204,6 +216,21 @@ func Body(res *protocol.Result, base string, limit int) string {
 		b.WriteString("\n")
 	} else {
 		b.WriteString("## Checks\n\nZenith found no checks to run for this repository, so nothing was verified automatically.\n\n")
+	}
+
+	if len(res.UncoveredFiles) > 0 || len(res.Warnings) > 0 {
+		b.WriteString("## Warnings\n\n")
+		if len(res.UncoveredFiles) > 0 {
+			fmt.Fprintf(&b, "- %d changed file(s) are in a language with no toolchain where zenith ran, so no check covered them.\n", len(res.UncoveredFiles))
+		}
+		for i, w := range res.Warnings {
+			if i == 20 {
+				fmt.Fprintf(&b, "- ... and %d more\n", len(res.Warnings)-20)
+				break
+			}
+			b.WriteString("- " + oneLine(w, 500) + "\n")
+		}
+		b.WriteString("\n")
 	}
 
 	if len(res.Commands) > 0 {

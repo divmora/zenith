@@ -60,6 +60,15 @@ func chars(msgs []llm.Message) int {
 // and the latest messages are always kept, and roles keep alternating.
 func (r *runner) maybeCompact(ctx context.Context, req *llm.Request) {
 	limit := r.cfg.ContextTokens * 3 / 4
+	if r.checkNoCache() {
+		// Every call pays for the whole history (issue #18): cut old tool
+		// outputs on every call, and summarise at half the window.
+		limit = r.cfg.ContextTokens / 2
+		if n := elideOldOutputs(req.Messages, len(req.Messages)-keepRecent); n > 0 {
+			r.lastInput = 0
+			r.compacted(fmt.Sprintf("removed the bulk of %d old tool outputs (no prompt caching)", n))
+		}
+	}
 	if r.estimate(req) < limit {
 		return
 	}
@@ -74,6 +83,28 @@ func (r *runner) maybeCompact(ctx context.Context, req *llm.Request) {
 		r.cfg.Logger.Warn("compaction summary failed; continuing with the long history", "error", err)
 		r.emit(protocol.Event{Type: protocol.EventWarning, Text: "could not summarize the conversation: " + err.Error()})
 	}
+}
+
+// noCacheAfter and noCacheMinInput decide when a provider counts as not
+// caching: several calls with large prompts and no cached tokens at all.
+const (
+	noCacheAfter    = 3
+	noCacheMinInput = 8000
+)
+
+// checkNoCache reports whether the provider evidently doesn't cache
+// prompts, and warns once when that is first seen.
+func (r *runner) checkNoCache() bool {
+	if r.noCache {
+		return true
+	}
+	u := r.usage
+	if u.ModelCalls >= noCacheAfter && u.CachedInputTokens == 0 && u.CacheWriteTokens == 0 && r.lastInput >= noCacheMinInput {
+		r.noCache = true
+		r.warn("the model provider reports no prompt caching, so every call pays for the whole conversation; " +
+			"old tool outputs are trimmed sooner to save tokens")
+	}
+	return r.noCache
 }
 
 func (r *runner) compacted(how string) {

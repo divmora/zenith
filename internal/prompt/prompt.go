@@ -3,6 +3,7 @@ package prompt
 
 import (
 	"fmt"
+	"github.com/divmora/zenith/internal/toolchain"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +43,7 @@ const system = `You are Zenith, an autonomous software engineer. You are working
 func System(root string, p *protocol.Persona) string {
 	var b strings.Builder
 	b.WriteString(system)
+	b.WriteString("\n\n# Environment\n" + toolchain.Note())
 	files := guidanceFiles
 	if p != nil {
 		title := p.Title
