@@ -46,7 +46,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && corepack enable --install-directory /usr/local/bin pnpm yarn \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates jq less python3 python3-pip python3-pytest python3-venv ripgrep unzip \
+        ca-certificates jq less python-is-python3 python3 python3-pip python3-pytest python3-venv ripgrep unzip \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system --add safe.directory '*' \
     && useradd --uid 10001 --home-dir /home/zenith --create-home --shell /bin/bash zenith \
@@ -66,9 +66,12 @@ USER 10001
 # Fetch pnpm and Yarn 1 now: the sandbox may have no network at run time.
 # A project that pins another version (packageManager) still needs network.
 # The home stays writable for any uid, so `docker run --user "$(id -u)"`
-# works on a mounted checkout.
+# works on a mounted checkout. Every command zenith's check detection can
+# pick must work here, so the build fails if they drift apart.
 RUN corepack install --global pnpm@latest yarn@1 \
     && pnpm --version >/dev/null && yarn --version >/dev/null \
+    && go version >/dev/null && npm --version >/dev/null && make --version >/dev/null \
+    && python -m pytest --version >/dev/null 2>&1 && python3 -m pytest --version >/dev/null 2>&1 \
     && mkdir -p "$GOPATH" "$GOCACHE" "$NPM_CONFIG_CACHE" \
     && chmod -R a+rwX /home/zenith
 WORKDIR /workspace

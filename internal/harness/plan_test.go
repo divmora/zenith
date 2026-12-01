@@ -165,7 +165,7 @@ func TestResumeApprovedInFreshClone(t *testing.T) {
 	if res.Usage.Total() != cp.Usage.Total()+55 || res.Steps != 2 {
 		t.Errorf("usage should include planning: %+v steps=%d", res.Usage, res.Steps)
 	}
-	if res.Files[0] != "calc.go" || gitRun(t, clone, "rev-parse", "--abbrev-ref", "HEAD") != cp.Branch {
+	if res.Files[0] != "calc.go" || gitRun(t, clone, "rev-parse", cp.Branch) != res.CommitSHA {
 		t.Errorf("commit/branch wrong: %+v", res)
 	}
 	if events[1].Type != protocol.EventResumed || events[1].Text != "approved with notes: Name the file calc.go." || events[1].Phase != protocol.PhaseExecute {
@@ -299,7 +299,7 @@ func TestPersonaCarriedThroughPlanAndResume(t *testing.T) {
 	if !strings.Contains(exec.Requests()[0].System, "Fix one security issue.") {
 		t.Error("resumed run lost the persona")
 	}
-	if subject := gitRun(t, dir, "log", "-1", "--format=%s"); !strings.HasPrefix(subject, "zenith(sentinel): ") {
+	if subject := gitRun(t, dir, "log", "-1", "--format=%s", res.CommitSHA); !strings.HasPrefix(subject, "zenith(sentinel): ") {
 		t.Errorf("commit subject = %q", subject)
 	}
 }

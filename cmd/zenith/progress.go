@@ -116,12 +116,23 @@ func (p *progress) event(e protocol.Event) {
 		p.printf("\ncommitted %s on %s: %d file(s)\n", short(e.Commit.SHA), e.Commit.Branch, len(e.Commit.Files))
 	case protocol.EventTaskFinished:
 		r := e.Result
-		p.printf("\n%s after %d step(s), %d tokens (%d cached)\n", r.Status, r.Steps, r.Usage.Total(), r.Usage.CachedInputTokens)
+		status := string(r.Status)
+		if r.Verified != nil && !*r.Verified {
+			status += " (not verified: zenith's checks did not all pass)"
+		}
+		p.printf("\n%s after %d step(s), %d tokens (%d cached)\n", status, r.Steps, r.Usage.Total(), r.Usage.CachedInputTokens)
 		if r.Error != "" {
 			p.printf("  %s\n", r.Error)
 		}
 		if r.Summary != "" {
 			p.printf("\n%s\n", r.Summary)
+		}
+		if r.Worktree == "" && r.CommitSHA != "" && r.Branch != "" {
+			where := r.BaseBranch
+			if where == "" {
+				where = short(r.BaseSHA)
+			}
+			p.printf("\nThe work is on branch %s; your checkout is back on %s.\n", r.Branch, where)
 		}
 		if r.Worktree != "" {
 			p.printf("\nThe work is in %s (branch %s). Remove it when done:\n  git worktree remove %s\n", r.Worktree, r.Branch, r.Worktree)

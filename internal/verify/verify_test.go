@@ -36,7 +36,7 @@ func TestDetect(t *testing.T) {
 		{"pnpm", map[string]string{"package.json": `{"scripts":{"test":"jest"}}`, "pnpm-lock.yaml": ""}, "pnpm test"},
 		{"go and node", map[string]string{"go.mod": "module x", "package.json": `{"scripts":{"test":"jest"}}`, "yarn.lock": ""}, "go vet ./... && go test ./...|yarn test"},
 		{"cargo", map[string]string{"Cargo.toml": "[package]"}, "cargo test"},
-		{"pytest", map[string]string{"pyproject.toml": "[tool.pytest.ini_options]\n"}, "python -m pytest -q"},
+		{"pytest", map[string]string{"pyproject.toml": "[tool.pytest.ini_options]\n"}, pythonCmd() + " -m pytest -q"},
 		{"plain python", map[string]string{"pyproject.toml": "[project]\nname='x'\n"}, ""},
 		{"composer", map[string]string{"composer.json": `{"scripts":{"test":"phpunit"}}`}, "composer test"},
 		{"nothing", map[string]string{"README.md": "hi"}, ""},
@@ -58,7 +58,7 @@ func TestRunAndJudge(t *testing.T) {
 	}
 	t.Setenv("ANTHROPIC_API_KEY", "sk-secret")
 	env := tools.DefaultEnv(ws, policy.CommandEnv(nil))
-	checks, err := Run(context.Background(), env, []string{"echo ok", "echo broken >&2; exit 2", "env", "sleep 5"}, protocol.CheckFinal, 1, 300*time.Millisecond)
+	checks, err := Run(context.Background(), env, []string{"echo ok", "echo broken >&2; exit 2", "env", "sleep 5"}, false, protocol.CheckFinal, 1, 300*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,8 +73,8 @@ func TestRunAndJudge(t *testing.T) {
 	}
 
 	baseline := []protocol.Check{{Command: "echo broken >&2; exit 2", Passed: false}, {Command: "echo ok", Passed: true}}
-	if blocking := Judge(baseline, checks); !blocking {
-		t.Error("the new timeout failure should block")
+	if v := Judge(baseline, checks); !v.Blocking || v.Verified {
+		t.Errorf("the new timeout failure should block: %+v", v)
 	}
 	if !checks[1].PreExisting || checks[3].PreExisting {
 		t.Errorf("pre-existing marks wrong: %+v", checks)
@@ -83,7 +83,39 @@ func TestRunAndJudge(t *testing.T) {
 	if strings.Contains(report, "broken") || !strings.Contains(report, "$ sleep 5  (timed out)") {
 		t.Errorf("report should list only new failures:\n%s", report)
 	}
-	if Judge(nil, []protocol.Check{{Command: "x", Passed: true}}) {
-		t.Error("all passing must not block")
+	if v := Judge(nil, []protocol.Check{{Command: "x", Passed: true}}); v.Blocking || !v.Verified {
+		t.Errorf("all passing must not block and is verified: %+v", v)
+	}
+}
+
+// Issue #12: a required check (--verify) that failed before still blocks,
+// and a check that can't run (exit 127) is unavailable, not pre-existing,
+// and never verified.
+func TestJudgeRequiredAndUnavailable(t *testing.T) {
+	root := t.TempDir()
+	ws, _ := policy.NewWorkspace(root)
+	env := tools.DefaultEnv(ws, policy.CommandEnv(nil))
+	base, err := Run(context.Background(), env, []string{"false", "no-such-tool-xyz --check"}, true, protocol.CheckBaseline, 0, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	final, _ := Run(context.Background(), env, []string{"false", "no-such-tool-xyz --check"}, true, protocol.CheckFinal, 1, time.Minute)
+	if !final[0].Required || final[0].Unavailable || !final[1].Unavailable || final[1].ExitCode != 127 {
+		t.Fatalf("checks = %+v", final)
+	}
+	v := Judge(base, final)
+	if !v.Blocking || v.Verified || len(v.Unavailable) != 1 || final[0].PreExisting {
+		t.Errorf("verdict = %+v, checks = %+v", v, final)
+	}
+	if strings.Contains(Report(final), "no-such-tool") {
+		t.Error("an unavailable check is not a failure for the model to fix")
+	}
+
+	// Detected (not required) checks: a pre-existing failure doesn't block,
+	// but the run is still not verified.
+	base, _ = Run(context.Background(), env, []string{"false"}, false, protocol.CheckBaseline, 0, time.Minute)
+	final, _ = Run(context.Background(), env, []string{"false"}, false, protocol.CheckFinal, 1, time.Minute)
+	if v := Judge(base, final); v.Blocking || v.Verified || !final[0].PreExisting {
+		t.Errorf("pre-existing: verdict = %+v, checks = %+v", v, final)
 	}
 }

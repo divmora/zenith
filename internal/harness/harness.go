@@ -27,6 +27,7 @@ import (
 	"github.com/divmora/zenith/internal/gitx"
 	"github.com/divmora/zenith/internal/policy"
 	"github.com/divmora/zenith/internal/prompt"
+	"github.com/divmora/zenith/internal/secrets"
 	"github.com/divmora/zenith/internal/tools"
 	"github.com/divmora/zenith/internal/verify"
 	"github.com/divmora/zenith/pkg/llm"
@@ -64,6 +65,12 @@ type Config struct {
 	// MaxFixAttempts is how many times the agent gets the failing output
 	// back to fix it; 0 = 3, negative = none.
 	MaxFixAttempts int
+	// MaxFixSteps is how many model calls one fix round may use before
+	// zenith checks again as if the agent had called finish; 0 = 15,
+	// negative = no limit.
+	MaxFixSteps int
+	// NoRedact turns off secret redaction in events and the result.
+	NoRedact bool
 	// CheckTimeout bounds each check command; 0 = 10 minutes.
 	CheckTimeout time.Duration
 	// ContextTokens is the model's context window; the conversation is
@@ -112,6 +119,7 @@ const (
 	maxNudges      = 2
 
 	defaultFixAttempts   = 3
+	defaultFixSteps      = 15
 	defaultCheckTimeout  = 10 * time.Minute
 	defaultContextTokens = 128_000
 )
@@ -129,6 +137,14 @@ type runner struct {
 	checks    []string         // verification commands (execute phase)
 	baseline  []protocol.Check // the checks before any change
 	fixRounds int              // verification failures sent back to the model
+	// requiredChecks: the checks came from --verify, so they must pass.
+	requiredChecks bool
+	roundStart     int  // r.result.Steps when the current fix round began
+	finalChecked   bool // final checks ran on the current work
+
+	redact  *secrets.Redactor // nil when redaction is off
+	touched map[string]bool   // files the agent wrote with its file tools
+	noCache bool              // the provider reports no prompt caching
 
 	lastInput    int // prompt tokens of the last model call
 	lastMsgCount int // messages in that call
@@ -164,6 +180,9 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 	if cfg.MaxFixAttempts == 0 {
 		cfg.MaxFixAttempts = defaultFixAttempts
 	}
+	if cfg.MaxFixSteps == 0 {
+		cfg.MaxFixSteps = defaultFixSteps
+	}
 	if cfg.MaxFixAttempts < 0 {
 		cfg.MaxFixAttempts = 0
 	}
@@ -180,7 +199,10 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 		cfg.Persona = cp.Persona
 	}
 
-	r := &runner{cfg: cfg, repo: gitx.Git{Dir: cfg.ToolEnv.WS.Root}}
+	r := &runner{cfg: cfg, repo: gitx.Git{Dir: cfg.ToolEnv.WS.Root}, touched: map[string]bool{}}
+	if !cfg.NoRedact {
+		r.redact = secrets.NewRedactor()
+	}
 	r.git = r.repo
 	r.result = protocol.Result{
 		V:         protocol.Version,
@@ -189,7 +211,7 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 		Model:     cfg.Model.Name(),
 		StartedAt: time.Now().UTC(),
 		Limits: protocol.Limits{MaxSteps: cfg.MaxSteps, MaxTokens: cfg.MaxTokens, TimeoutS: int64(cfg.Timeout / time.Second),
-			MaxFixAttempts: cfg.MaxFixAttempts, ContextTokens: cfg.ContextTokens},
+			MaxFixAttempts: cfg.MaxFixAttempts, MaxFixSteps: max(cfg.MaxFixSteps, 0), ContextTokens: cfg.ContextTokens},
 	}
 	req, warnings, err := r.setup(ctx)
 	if err != nil {
@@ -246,13 +268,26 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 	case r.phase == protocol.PhasePlan && out.plan != nil:
 		endErr = r.saveCheckpoint(req, *out.plan)
 	case r.phase == protocol.PhaseExecute:
+		if r.result.Status != protocol.StatusDone {
+			// The run stopped early: check what it left, so the result
+			// and the commit say whether it is broken (issue #11).
+			r.checkStopped(ctx)
+			if r.result.Summary == "" {
+				r.result.Summary = r.stoppedSummary(fctx)
+			}
+		}
 		// Commit even when the run stopped early, so partial work is
-		// kept on the branch; the status says whether it is complete.
+		// kept on the branch; the status and commit message say whether
+		// it is complete and verified.
 		endErr = r.commit(fctx)
+		if endErr == nil {
+			r.afterCommit(fctx)
+		}
 	}
 	if r.phase == protocol.PhasePlan {
 		r.removeWorktree() // planning changed nothing; keep no checkout around
 	}
+	r.redactResult()
 	r.result.Usage = r.usage
 	r.result.FinishedAt = time.Now().UTC()
 	if endErr != nil {
@@ -379,6 +414,7 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 	case cfg.NoVerify:
 	case cfg.Verify != nil:
 		r.checks = cfg.Verify
+		r.requiredChecks = true
 	default:
 		r.checks = verify.Detect(r.cfg.ToolEnv.WS.Root)
 	}
@@ -481,6 +517,19 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 	}
 	nudges := 0
 	for {
+		if r.phase == protocol.PhaseExecute && r.fixRoundOver() {
+			// The agent has used this fix round's model calls without
+			// calling finish: check again, and count it as an attempt
+			// (issue #10).
+			r.warn(fmt.Sprintf("fix round %d used its %d model calls without finishing; checking the work as it is", r.fixRounds, r.cfg.MaxFixSteps))
+			report, again := r.verifyFinished(ctx, parent)
+			if !again {
+				return outcome{}
+			}
+			last := &req.Messages[len(req.Messages)-1]
+			last.Text = strings.TrimSpace(last.Text + "\n\n" + report)
+			nudges = 0
+		}
 		switch {
 		case r.result.Steps >= r.cfg.MaxSteps:
 			r.stop(protocol.StatusBudgetExceeded, fmt.Sprintf("step limit reached (%d model calls)", r.cfg.MaxSteps))
@@ -604,6 +653,20 @@ func (r *runner) runTools(ctx context.Context, set *tools.Set, terminal string, 
 		}})
 		results = append(results, llm.ToolResult{CallID: c.ID, Name: c.Name, Content: out, IsError: isErr})
 		r.recordCommand(c)
+		if !isErr && (c.Name == "write_file" || c.Name == "edit_file") {
+			var in struct {
+				Path string `json:"path"`
+			}
+			if json.Unmarshal(c.Input, &in) == nil && in.Path != "" {
+				p := in.Path
+				if filepath.IsAbs(p) {
+					if rel, err := filepath.Rel(r.cfg.ToolEnv.WS.Root, p); err == nil {
+						p = rel
+					}
+				}
+				r.touched[filepath.ToSlash(filepath.Clean(p))] = true
+			}
+		}
 		if c.Name == terminal && !isErr && end == nil {
 			end = c.Input
 		}
@@ -708,7 +771,7 @@ func (r *runner) addUsage(u llm.Usage) {
 // commit stages everything and commits it on the run's branch. The model
 // may also have committed on its own; files are reported against the base.
 func (r *runner) commit(ctx context.Context) error {
-	if _, err := r.git.Run(ctx, "add", "--all"); err != nil {
+	if _, err := r.git.Run(ctx, append([]string{"add", "--all", "--", "."}, artefactExcludes...)...); err != nil {
 		return fmt.Errorf("commit failed: %w", err)
 	}
 	staged, err := r.git.Run(ctx, "diff", "--cached", "--name-only")
@@ -716,7 +779,8 @@ func (r *runner) commit(ctx context.Context) error {
 		return fmt.Errorf("commit failed: %w", err)
 	}
 	if staged != "" {
-		msg := commitMessage(r.cfg.Task, r.result.Persona, r.result.Summary, r.result.Status)
+		r.scanStaged(ctx)
+		msg := commitMessage(r.cfg.Task, r.result.Persona, r.result.Summary, r.result.Status, r.commitNotes())
 		_, err := r.git.Run(ctx,
 			"-c", "user.name="+r.cfg.CommitName, "-c", "user.email="+r.cfg.CommitEmail,
 			"commit", "--quiet", "--no-verify", "-m", msg)
@@ -739,14 +803,14 @@ func (r *runner) commit(ctx context.Context) error {
 	if files != "" {
 		r.result.Files = strings.Split(files, "\n")
 	}
-	subject, _, _ := strings.Cut(commitMessage(r.cfg.Task, r.result.Persona, "", r.result.Status), "\n")
+	subject, _, _ := strings.Cut(commitMessage(r.cfg.Task, r.result.Persona, "", r.result.Status, nil), "\n")
 	r.emit(protocol.Event{Type: protocol.EventCommitted, Commit: &protocol.Commit{
 		SHA: head, Branch: r.result.Branch, Message: subject, Files: r.result.Files,
 	}})
 	return nil
 }
 
-func commitMessage(task, persona, summary string, status protocol.Status) string {
+func commitMessage(task, persona, summary string, status protocol.Status, notes []string) string {
 	subject := strings.TrimSpace(strings.SplitN(strings.TrimSpace(task), "\n", 2)[0])
 	if len(subject) > 64 {
 		subject = strings.TrimSpace(subject[:61]) + "..."
@@ -762,6 +826,9 @@ func commitMessage(task, persona, summary string, status protocol.Status) string
 	msg := prefix + subject
 	if summary != "" {
 		msg += "\n\n" + summary
+	}
+	if len(notes) > 0 {
+		msg += "\n\n" + strings.Join(notes, "\n")
 	}
 	return msg
 }
@@ -805,8 +872,15 @@ func short(sha string) string {
 
 func (r *runner) emit(e protocol.Event) {
 	if r.cfg.Emit == nil {
+		if e.Type == protocol.EventWarning {
+			r.result.Warnings = append(r.result.Warnings, r.redact.Redact(e.Text))
+		}
 		return
 	}
+	if e.Type == protocol.EventWarning {
+		r.result.Warnings = append(r.result.Warnings, r.redact.Redact(e.Text))
+	}
+	e = r.redactEvent(e)
 	r.seq++
 	e.V = protocol.Version
 	e.Seq = r.seq

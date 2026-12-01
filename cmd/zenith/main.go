@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/divmora/zenith/internal/policy"
 	"github.com/divmora/zenith/internal/version"
 )
 
@@ -32,6 +33,10 @@ Run "zenith <command> -h" for its flags.
 `
 
 func main() {
+	// Keep the model's commands from reading zenith's own environment
+	// (API keys) through /proc. Best effort: it only fails outside Linux
+	// sandboxes that forbid prctl.
+	_ = policy.HideProcess()
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 

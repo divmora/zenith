@@ -60,7 +60,12 @@ func runShell(ctx context.Context, env *Env, command string, timeout time.Durati
 		return "", fmt.Errorf("command timed out after %s; output so far:\n%s", timeout, res.Output)
 	}
 	// A non-zero exit is a normal result (failing tests), not a tool error.
-	return fmt.Sprintf("exit code: %d\n%s", res.ExitCode, res.Output), nil
+	out := fmt.Sprintf("exit code: %d\n%s", res.ExitCode, res.Output)
+	if res.ExitCode == 127 {
+		out += "\n[zenith: exit code 127 means a command was not found in this environment. If it is a language toolchain, " +
+			"code in that language can't be built, run or tested here: keep to changes you can verify, and say in your summary what could not be checked.]"
+	}
+	return out, nil
 }
 
 // ShellResult is the outcome of Exec.

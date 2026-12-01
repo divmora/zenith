@@ -47,7 +47,7 @@ func cmdPublish(args []string, stdout, stderr io.Writer) int {
 	}
 	var (
 		resultPath, workspace, remote, platform, apiURL, base, title, output string
-		draft, allowIncomplete, quiet                                        bool
+		draft, allowIncomplete, allowSecrets, quiet                          bool
 		timeout                                                              time.Duration
 	)
 	fs.StringVar(&resultPath, "result", "", "the result JSON written by zenith run or resume (required)")
@@ -59,6 +59,7 @@ func cmdPublish(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&title, "title", "", "pull request title (default: the commit subject)")
 	fs.BoolVar(&draft, "draft", false, "open the pull request as a draft")
 	fs.BoolVar(&allowIncomplete, "allow-incomplete", false, "publish a run that failed or ran out of budget (always as a draft)")
+	fs.BoolVar(&allowSecrets, "allow-secrets", false, "publish even though the commit adds lines that look like credentials (see the result's secret_findings)")
 	fs.StringVar(&output, "output", "", "write the outcome JSON to this file instead of stdout")
 	fs.DurationVar(&timeout, "timeout", 5*time.Minute, "give up after this long")
 	fs.BoolVar(&quiet, "quiet", false, "no progress on stderr")
@@ -79,7 +80,7 @@ func cmdPublish(args []string, stdout, stderr io.Writer) int {
 	if res.V != protocol.Version {
 		return usageErr(stderr, "result %s has version %d; this zenith reads version %d", resultPath, res.V, protocol.Version)
 	}
-	if err := publish.Check(&res, allowIncomplete); err != nil {
+	if err := publish.Check(&res, allowIncomplete, allowSecrets); err != nil {
 		return usageErr(stderr, "%v", err)
 	}
 
@@ -118,7 +119,7 @@ func cmdPublish(args []string, stdout, stderr io.Writer) int {
 	}
 	out, err := publish.Publish(ctx, publish.Options{
 		Result: &res, Dir: dir, Remote: r, Token: token, Base: base, Title: title,
-		Draft: draft, AllowIncomplete: allowIncomplete, Log: log,
+		Draft: draft, AllowIncomplete: allowIncomplete, AllowSecrets: allowSecrets, Log: log,
 	})
 	if err != nil {
 		if errors.Is(err, publish.ErrNotPublishable) {

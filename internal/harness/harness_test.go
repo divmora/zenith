@@ -92,10 +92,14 @@ func TestRunHappyPath(t *testing.T) {
 	if res.CommitSHA == "" || len(res.Files) != 1 || res.Files[0] != "calc/calc.go" {
 		t.Errorf("commit = %s files = %v", res.CommitSHA, res.Files)
 	}
-	if got := gitRun(t, dir, "rev-parse", "--abbrev-ref", "HEAD"); got != res.Branch {
-		t.Errorf("checked-out branch = %q, want %q", got, res.Branch)
+	// The checkout goes back to where it was; the work is on the branch.
+	if got := gitRun(t, dir, "rev-parse", "--abbrev-ref", "HEAD"); got != "main" {
+		t.Errorf("checked-out branch = %q, want main", got)
 	}
-	msg := gitRun(t, dir, "log", "-1", "--format=%an <%ae>%n%B")
+	if got := gitRun(t, dir, "rev-parse", res.Branch); got != res.CommitSHA {
+		t.Errorf("branch %s = %s, want %s", res.Branch, got, res.CommitSHA)
+	}
+	msg := gitRun(t, dir, "log", "-1", "--format=%an <%ae>%n%B", res.Branch)
 	if !strings.HasPrefix(msg, "Zenith <zenith@noreply.divmora.com>\nzenith: Add a calc package\n\nAdded calc.Add.") {
 		t.Errorf("commit message:\n%s", msg)
 	}
@@ -147,7 +151,7 @@ func TestRunStepBudgetKeepsPartialWork(t *testing.T) {
 	if res.Status != protocol.StatusBudgetExceeded || res.Status.ExitCode() != protocol.ExitBudgetExceeded || !strings.Contains(res.Error, "step limit") {
 		t.Fatalf("result = %+v", res)
 	}
-	if res.CommitSHA == "" || !strings.HasPrefix(gitRun(t, dir, "log", "-1", "--format=%s"), "zenith (incomplete):") {
+	if res.CommitSHA == "" || !strings.HasPrefix(gitRun(t, dir, "log", "-1", "--format=%s", res.CommitSHA), "zenith (incomplete):") {
 		t.Errorf("partial work should be committed as incomplete")
 	}
 }

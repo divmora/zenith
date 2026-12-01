@@ -32,6 +32,9 @@ const (
 	StatusFailed           Status = "failed"
 	StatusBudgetExceeded   Status = "budget_exceeded"
 	StatusAwaitingApproval Status = "awaiting_approval"
+	// StatusUsageError means the run could not start (bad flags, not a
+	// repository, a dirty tree, ...). Only Status and Error are set.
+	StatusUsageError Status = "usage_error"
 )
 
 // ExitCode maps a status to the process exit code.
@@ -45,6 +48,8 @@ func (s Status) ExitCode() int {
 		return ExitBudgetExceeded
 	case StatusFailed:
 		return ExitFailed
+	case StatusUsageError:
+		return ExitUsage
 	default:
 		return ExitInternal
 	}
@@ -118,6 +123,12 @@ type Check struct {
 	// PreExisting is set on a failing final check that also failed at the
 	// baseline: it is reported but does not fail the run.
 	PreExisting bool `json:"pre_existing,omitempty"`
+	// Required is set on checks given with --verify: they never count as
+	// pre-existing failures.
+	Required bool `json:"required,omitempty"`
+	// Unavailable means the check could not run at all (exit 126 or 127:
+	// not executable or not found), so it verified nothing.
+	Unavailable bool `json:"unavailable,omitempty"`
 }
 
 // ToolEvent describes a tool call or its result.
@@ -167,36 +178,60 @@ type Limits struct {
 	MaxTokens      int   `json:"max_tokens"`
 	TimeoutS       int64 `json:"timeout_s"`
 	MaxFixAttempts int   `json:"max_fix_attempts,omitempty"`
+	MaxFixSteps    int   `json:"max_fix_steps,omitempty"` // model calls per fix round
 	ContextTokens  int   `json:"context_tokens,omitempty"`
 }
 
 // Result is the outcome of a run. It is written to the result file and sent
 // with the task_finished event.
 type Result struct {
-	V           int       `json:"v"`
-	Status      Status    `json:"status"`
-	Summary     string    `json:"summary,omitempty"`    // the agent's own summary of what it did
-	Plan        string    `json:"plan,omitempty"`       // the proposed (or approved) plan
-	Checkpoint  string    `json:"checkpoint,omitempty"` // checkpoint file written for awaiting_approval
-	Error       string    `json:"error,omitempty"`      // why it failed or stopped
-	Task        string    `json:"task"`
-	Persona     string    `json:"persona,omitempty"`
-	Model       string    `json:"model"`
-	Workspace   string    `json:"workspace,omitempty"` // the repository zenith was pointed at
-	Branch      string    `json:"branch,omitempty"`
-	BaseBranch  string    `json:"base_branch,omitempty"` // the branch the work started from, when HEAD was on one
-	Worktree    string    `json:"worktree,omitempty"`    // the git worktree holding Branch, when one was used
-	BaseSHA     string    `json:"base_sha,omitempty"`
-	CommitSHA   string    `json:"commit_sha,omitempty"`  // empty when nothing changed
-	Files       []string  `json:"files,omitempty"`       // files changed relative to BaseSHA
-	Checks      []Check   `json:"checks,omitempty"`      // verification zenith ran (baseline, then the last final round)
-	Commands    []string  `json:"commands,omitempty"`    // shell commands the agent ran, in order (capped)
-	Compactions int       `json:"compactions,omitempty"` // times the conversation was shortened
-	Steps       int       `json:"steps"`                 // model calls in this invocation
-	Usage       Usage     `json:"usage"`                 // tokens over the whole task, including earlier invocations
-	Limits      Limits    `json:"limits"`
-	StartedAt   time.Time `json:"started_at"`
-	FinishedAt  time.Time `json:"finished_at"`
+	V          int      `json:"v"`
+	Status     Status   `json:"status"`
+	Summary    string   `json:"summary,omitempty"`    // the agent's own summary of what it did
+	Plan       string   `json:"plan,omitempty"`       // the proposed (or approved) plan
+	Checkpoint string   `json:"checkpoint,omitempty"` // checkpoint file written for awaiting_approval
+	Error      string   `json:"error,omitempty"`      // why it failed or stopped
+	Task       string   `json:"task"`
+	Persona    string   `json:"persona,omitempty"`
+	Model      string   `json:"model"`
+	Workspace  string   `json:"workspace,omitempty"` // the repository zenith was pointed at
+	Branch     string   `json:"branch,omitempty"`
+	BaseBranch string   `json:"base_branch,omitempty"` // the branch the work started from, when HEAD was on one
+	Worktree   string   `json:"worktree,omitempty"`    // the git worktree holding Branch, when one was used
+	BaseSHA    string   `json:"base_sha,omitempty"`
+	CommitSHA  string   `json:"commit_sha,omitempty"` // empty when nothing changed
+	Files      []string `json:"files,omitempty"`      // files changed relative to BaseSHA
+	Checks     []Check  `json:"checks,omitempty"`     // verification zenith ran (baseline, then the last final round)
+	Commands   []string `json:"commands,omitempty"`   // shell commands the agent ran, in order (capped, secrets redacted)
+	// Verified is true when zenith's final checks ran on the committed
+	// work and all passed; false when they failed, could not run, or were
+	// skipped because the run stopped early. Unset when no checks exist.
+	Verified *bool `json:"verified,omitempty"`
+	// Warnings repeats every warning event, so a script reading only the
+	// result sees them.
+	Warnings []string `json:"warnings,omitempty"`
+	// UncoveredFiles are changed files in a language whose toolchain is
+	// missing here, so no check could have run them.
+	UncoveredFiles []string `json:"uncovered_files,omitempty"`
+	// FilesByCommands are changed files that the agent's shell commands
+	// changed, not its file tools (formatters, generators, build output).
+	FilesByCommands []string `json:"files_by_commands,omitempty"`
+	// SecretFindings are added lines in the commit that look like
+	// credentials. publish refuses to push them without --allow-secrets.
+	SecretFindings []SecretFinding `json:"secret_findings,omitempty"`
+	Compactions    int             `json:"compactions,omitempty"` // times the conversation was shortened
+	Steps          int             `json:"steps"`                 // model calls in this invocation only (usage.model_calls counts the whole task)
+	Usage          Usage           `json:"usage"`                 // tokens over the whole task, including earlier invocations
+	Limits         Limits          `json:"limits"`
+	StartedAt      time.Time       `json:"started_at"`
+	FinishedAt     time.Time       `json:"finished_at"`
+}
+
+// SecretFinding is an added line that looks like a credential.
+type SecretFinding struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Rule string `json:"rule"`
 }
 
 // Persona is the specialist role a run uses (see `zenith personas`).
