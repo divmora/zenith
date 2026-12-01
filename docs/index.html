@@ -200,7 +200,7 @@ GITLAB_TOKEN=... zenith publish --result /tmp/result.json \
     <div class="tabpanel" id="tab-docker" role="tabpanel" aria-labelledby="t-docker" hidden><div class="codeblock"><div class="ttl">ghcr.io/divmora/zenith <button class="copy" data-copy="qs-docker">Copy</button></div><pre id="qs-docker"><span class="c"># the entrypoint is zenith; mount the repository at /workspace</span>
 docker run --rm --user <span class="s">"$(id -u):$(id -g)"</span> -v <span class="s">"$PWD:/workspace"</span> \
   -e ZENITH_MODEL -e ANTHROPIC_API_KEY \
-  ghcr.io/divmora/zenith:0.1.0<!-- x-release-please-version --> run --task <span class="s">"..."</span>
+  ghcr.io/divmora/zenith:0.1.1<!-- x-release-please-version --> run --task <span class="s">"..."</span>
 
 <span class="c"># other stacks: build FROM ghcr.io/divmora/zenith and add your toolchain</span></pre></div></div>
   </div>
