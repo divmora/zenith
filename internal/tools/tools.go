@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/divmora/zenith/internal/policy"
 	"github.com/divmora/zenith/pkg/llm"
@@ -147,11 +149,15 @@ func FinishTool() Tool {
 		Def: llm.Tool{
 			Name: Finish,
 			Description: "Call this exactly once when the task is complete (or cannot be completed). " +
-				"Give a short summary for the pull request: what you changed, why, and how you verified it. " +
+				"Give a short summary for the pull request: what you changed, why, and how you verified it, " +
+				"and a one-line commit subject that describes the change in the repository's commit style. " +
 				"If you could not complete the task, say so and set success to false.",
 			InputSchema: schema(map[string]any{
 				"summary": str("Summary of the change for the pull request description (Markdown)."),
 				"success": flag("true if the task is complete; false if it could not be done."),
+				"commit_subject": str(fmt.Sprintf("One-line subject for the commit (at most %d characters) that says what the change does, "+
+					"following the repository's conventions (e.g. Conventional Commits such as \"fix: ...\" or \"perf(api): ...\" "+
+					"when its history or AGENTS.md uses them).", MaxCommitSubject)),
 			}, "summary", "success"),
 		},
 		ReadOnly: true,
@@ -163,6 +169,11 @@ func FinishTool() Tool {
 			if strings.TrimSpace(in.Summary) == "" {
 				return "", errors.New("summary is required")
 			}
+			if in.CommitSubject != "" {
+				if err := ValidCommitSubject(in.CommitSubject); err != nil {
+					return "", err
+				}
+			}
 			return "Task finished.", nil
 		},
 	}
@@ -172,6 +183,31 @@ func FinishTool() Tool {
 type FinishInput struct {
 	Summary string `json:"summary"`
 	Success bool   `json:"success"`
+	// CommitSubject is the agent's subject line for zenith's commit.
+	CommitSubject string `json:"commit_subject,omitempty"`
+}
+
+// MaxCommitSubject is the longest commit subject the agent may give.
+const MaxCommitSubject = 72
+
+// ValidCommitSubject reports why s can't be a commit subject: it must be
+// one non-blank line of at most MaxCommitSubject characters.
+func ValidCommitSubject(s string) error {
+	s = strings.TrimSpace(s)
+	switch {
+	case s == "":
+		return errors.New("commit_subject is blank")
+	case strings.ContainsAny(s, "\r\n"):
+		return errors.New("commit_subject must be a single line")
+	case utf8.RuneCountInString(s) > MaxCommitSubject:
+		return fmt.Errorf("commit_subject is %d characters; keep it to %d", utf8.RuneCountInString(s), MaxCommitSubject)
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return errors.New("commit_subject contains control characters")
+		}
+	}
+	return nil
 }
 
 // ProposePlan is the name of the tool that ends the planning phase.

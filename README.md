@@ -58,6 +58,14 @@ that push rules require. Each field is taken from the first that is set: `--comm
 `--co-author "Name <email>"` (repeatable) adds a `Co-authored-by:` trailer, so the commit still records that an
 agent wrote it. The identity is saved in the checkpoint, so `resume` in a fresh sandbox commits the same way.
 
+The commit subject is the one the agent gives `finish` (`commit_subject`, one line of at most 72 characters,
+in the repository's style, e.g. `perf: cache parsed templates`). Without one, zenith uses a Conventional Commits
+line that opens the agent's summary, and only then the task's first line as `zenith(<persona>): <task>`. The
+agent's subject gets no prefix by default; `--commit-prefix "[ai]"` (or `ZENITH_COMMIT_PREFIX`) puts one on every
+subject, and `--commit-prefix ""` drops it from the task fallback too. Unfinished runs are marked `(incomplete)`.
+`Generated-by: zenith` and `Zenith-Persona:` trailers record that an agent wrote the change. The prefix is saved
+in the checkpoint.
+
 Branches are named `zenith/<task-slug>-<random>` unless `--branch` gives the whole name. For a remote whose push
 rules require a pattern such as `^(feature|fix|ai)/`, set `--branch-prefix ai/` (or `ZENITH_BRANCH_PREFIX`) to get
 `ai/fix-pagination-3f9a2c`; the prefix is used as given, so add the `/` yourself. The prefix is saved in the

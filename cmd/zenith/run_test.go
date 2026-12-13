@@ -384,3 +384,19 @@ func TestCommitIdentityResolution(t *testing.T) {
 		t.Errorf("--co-author should replace the checkpoint's: %+v", id.CoAuthors)
 	}
 }
+
+func TestCommitPrefixResolution(t *testing.T) {
+	none := func(string) (string, bool) { return "", false }
+	if p := commitPrefix(runFlags{}, none); p != nil {
+		t.Errorf("unset = %q, want nil", *p)
+	}
+	envSet := func(k string) (string, bool) { return "[env]", k == "ZENITH_COMMIT_PREFIX" }
+	if p := commitPrefix(runFlags{}, envSet); p == nil || *p != "[env]" {
+		t.Errorf("env = %v", p)
+	}
+	var f runFlags
+	_ = f.commitPrefix.Set("")
+	if p := commitPrefix(f, envSet); p == nil || *p != "" {
+		t.Errorf("empty flag should win over env: %v", p)
+	}
+}

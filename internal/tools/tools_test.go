@@ -201,6 +201,14 @@ func TestCallErrors(t *testing.T) {
 	if _, isErr := call(t, env, "finish", map[string]any{"summary": " ", "success": true}); !isErr {
 		t.Error("finish without summary should fail")
 	}
+	for _, bad := range []string{"two\nlines", strings.Repeat("x", MaxCommitSubject+1), "tab\tinside"} {
+		if _, isErr := call(t, env, "finish", map[string]any{"summary": "ok", "success": true, "commit_subject": bad}); !isErr {
+			t.Errorf("finish with commit_subject %q should fail", bad)
+		}
+	}
+	if out, isErr := call(t, env, "finish", map[string]any{"summary": "ok", "success": true, "commit_subject": "fix: ok"}); isErr {
+		t.Errorf("finish with a good commit_subject failed: %s", out)
+	}
 }
 
 func TestCapped(t *testing.T) {
