@@ -253,18 +253,21 @@ const CheckpointVersion = 1
 // The conversation contains repository content: store checkpoints like
 // source code.
 type Checkpoint struct {
-	V          int           `json:"v"`
-	Task       string        `json:"task"`
-	Model      string        `json:"model"` // provider:model spec of the planning model
-	BaseSHA    string        `json:"base_sha"`
-	Branch     string        `json:"branch"`                // branch the execution phase will create
-	BaseBranch string        `json:"base_branch,omitempty"` // branch the plan started from, if any
-	Plan       string        `json:"plan"`
-	Persona    *Persona      `json:"persona,omitempty"`
-	Messages   []llm.Message `json:"messages"`
-	Usage      Usage         `json:"usage"`  // over the whole task so far
-	Rounds     int           `json:"rounds"` // plans proposed so far (1 + feedback rounds)
-	CreatedAt  time.Time     `json:"created_at"`
+	V       int    `json:"v"`
+	Task    string `json:"task"`
+	Model   string `json:"model"` // provider:model spec of the planning model
+	BaseSHA string `json:"base_sha"`
+	Branch  string `json:"branch"` // branch the execution phase will create
+	// BranchPrefix is the prefix Branch was generated with ("" when the
+	// branch was given), so a resume can keep it or swap it.
+	BranchPrefix string        `json:"branch_prefix,omitempty"`
+	BaseBranch   string        `json:"base_branch,omitempty"` // branch the plan started from, if any
+	Plan         string        `json:"plan"`
+	Persona      *Persona      `json:"persona,omitempty"`
+	Messages     []llm.Message `json:"messages"`
+	Usage        Usage         `json:"usage"`  // over the whole task so far
+	Rounds       int           `json:"rounds"` // plans proposed so far (1 + feedback rounds)
+	CreatedAt    time.Time     `json:"created_at"`
 	// Identity is the commit identity of the run, so a resume (possibly in
 	// a fresh sandbox) commits as the same author and committer. Absent in
 	// checkpoints from older versions.

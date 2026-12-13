@@ -49,8 +49,15 @@ type Config struct {
 	MaxSteps  int           // model calls in this invocation; 0 = 100
 	MaxTokens int           // tokens over the whole task; 0 = 5,000,000
 	Timeout   time.Duration // this invocation; 0 = 1 hour
-	// Branch to create for the work; "" = zenith/<slug>-<random>.
+	// Branch to create for the work; "" = BranchPrefix + <slug>-<random>.
+	// When resuming, "" means the checkpoint's branch.
 	Branch string
+	// BranchPrefix starts generated branch names (and default worktree
+	// names); "" = "zenith/" (or, when resuming, the checkpoint's prefix).
+	// When resuming with a prefix different from the one the checkpoint's
+	// branch was generated with, the branch keeps its <slug>-<random>
+	// suffix under the new prefix.
+	BranchPrefix string
 	// AllowDirty lets a run start with uncommitted changes, which then end
 	// up in zenith's commit.
 	AllowDirty bool
@@ -139,7 +146,10 @@ type runner struct {
 	usage  protocol.Usage
 	rounds int
 	branch string // branch for the execute phase
-	result protocol.Result
+	// branchPrefix is the prefix branch was generated with; "" when the
+	// branch was given explicitly.
+	branchPrefix string
+	result       protocol.Result
 
 	checks    []string         // verification commands (execute phase)
 	baseline  []protocol.Check // the checks before any change
@@ -381,13 +391,7 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 		r.result.BaseBranch = cp.BaseBranch
 	}
 
-	r.branch = cfg.Branch
-	if r.branch == "" && cp != nil {
-		r.branch = cp.Branch
-	}
-	if r.branch == "" {
-		r.branch = "zenith/" + slug(cfg.Task) + "-" + randHex(3)
-	}
+	r.branch, r.branchPrefix = pickBranch(cfg, cp)
 	if _, err := r.repo.Run(ctx, "check-ref-format", "--branch", r.branch); err != nil {
 		return nil, nil, fmt.Errorf("invalid branch name %q", r.branch)
 	}
@@ -454,7 +458,7 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 func (r *runner) addWorktree(ctx context.Context, base string, planning bool) error {
 	dir := r.cfg.WorktreeDir
 	if dir == "" {
-		d, err := DefaultWorktreeDir(r.cfg.ToolEnv.WS.Root, r.branch, planning)
+		d, err := DefaultWorktreeDir(r.cfg.ToolEnv.WS.Root, r.branch, r.branchPrefix, planning)
 		if err != nil {
 			return err
 		}
@@ -507,14 +511,50 @@ func (r *runner) removeWorktree() {
 	r.worktree = ""
 }
 
+// DefaultBranchPrefix starts generated branch names unless another prefix
+// is configured.
+const DefaultBranchPrefix = "zenith/"
+
+// pickBranch chooses the branch for the run and the prefix it was generated
+// with ("" when it was given). First wins: cfg.Branch, the checkpoint's
+// branch (moved under cfg.BranchPrefix when that differs from the prefix it
+// was generated with), a new <prefix><slug>-<random> name.
+func pickBranch(cfg Config, cp *protocol.Checkpoint) (branch, prefix string) {
+	want := strings.TrimSpace(cfg.BranchPrefix)
+	switch {
+	case strings.TrimSpace(cfg.Branch) != "":
+		return strings.TrimSpace(cfg.Branch), ""
+	case cp != nil && cp.Branch != "":
+		if cp.BranchPrefix == "" || !strings.HasPrefix(cp.Branch, cp.BranchPrefix) {
+			return cp.Branch, ""
+		}
+		if want == "" || want == cp.BranchPrefix {
+			return cp.Branch, cp.BranchPrefix
+		}
+		return want + strings.TrimPrefix(cp.Branch, cp.BranchPrefix), want
+	}
+	if want == "" {
+		want = DefaultBranchPrefix
+	}
+	return want + slug(cfg.Task) + "-" + randHex(3), want
+}
+
 // DefaultWorktreeDir is where worktrees go when no directory is given:
-// the user cache directory, never inside the repository.
-func DefaultWorktreeDir(repoRoot, branch string, planning bool) (string, error) {
+// the user cache directory, never inside the repository. The branch's
+// prefix (DefaultBranchPrefix when "") is left out of the name.
+func DefaultWorktreeDir(repoRoot, branch, prefix string, planning bool) (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return "", fmt.Errorf("no cache directory for worktrees (pass a directory): %w", err)
 	}
-	name := filepath.Base(repoRoot) + "-" + strings.ReplaceAll(strings.TrimPrefix(branch, "zenith/"), "/", "-")
+	if prefix == "" {
+		prefix = DefaultBranchPrefix
+	}
+	trimmed := strings.Trim(strings.TrimPrefix(branch, prefix), "/")
+	if trimmed == "" {
+		trimmed = branch
+	}
+	name := filepath.Base(repoRoot) + "-" + strings.ReplaceAll(trimmed, "/", "-")
 	if planning {
 		name += "-plan-" + randHex(3)
 	}
@@ -715,18 +755,19 @@ func (r *runner) recordCommand(c llm.ToolCall) {
 // it later, possibly in a fresh sandbox.
 func (r *runner) saveCheckpoint(req *llm.Request, plan string) error {
 	cp := protocol.Checkpoint{
-		V:          protocol.CheckpointVersion,
-		Task:       r.cfg.Task,
-		Model:      firstNonEmpty(r.cfg.ModelSpec, r.cfg.Model.Name()),
-		BaseSHA:    r.result.BaseSHA,
-		Branch:     r.branch,
-		BaseBranch: r.result.BaseBranch,
-		Plan:       plan,
-		Persona:    r.cfg.Persona,
-		Messages:   req.Messages,
-		Usage:      r.usage,
-		Rounds:     r.rounds,
-		CreatedAt:  time.Now().UTC(),
+		V:            protocol.CheckpointVersion,
+		Task:         r.cfg.Task,
+		Model:        firstNonEmpty(r.cfg.ModelSpec, r.cfg.Model.Name()),
+		BaseSHA:      r.result.BaseSHA,
+		Branch:       r.branch,
+		BranchPrefix: r.branchPrefix,
+		BaseBranch:   r.result.BaseBranch,
+		Plan:         plan,
+		Persona:      r.cfg.Persona,
+		Messages:     req.Messages,
+		Usage:        r.usage,
+		Rounds:       r.rounds,
+		CreatedAt:    time.Now().UTC(),
 		Identity: &protocol.CommitIdentity{
 			AuthorName: r.cfg.CommitName, AuthorEmail: r.cfg.CommitEmail,
 			CommitterName: r.cfg.CommitterName, CommitterEmail: r.cfg.CommitterEmail,
