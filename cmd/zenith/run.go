@@ -73,6 +73,7 @@ type runFlags struct {
 	passEnv                          string
 	commitName, commitEmail          string
 	coAuthors                        multiFlag
+	commitPrefix                     optFlag
 }
 
 // commonFlags registers the flags run and resume share.
@@ -103,6 +104,7 @@ func commonFlags(fs *flag.FlagSet, f *runFlags) {
 	fs.StringVar(&f.commitName, "commit-name", "", "author and committer name of zenith's commit (env ZENITH_COMMIT_NAME, then GIT_AUTHOR_NAME / GIT_COMMITTER_NAME; default Zenith)")
 	fs.StringVar(&f.commitEmail, "commit-email", "", "author and committer email of zenith's commit (env ZENITH_COMMIT_EMAIL, then GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL; default zenith@noreply.divmora.com)")
 	fs.Var(&f.coAuthors, "co-author", `add a "Co-authored-by: Name <email>" trailer to zenith's commit (repeatable)`)
+	fs.Var(&f.commitPrefix, "commit-prefix", `start every commit subject with this, e.g. "[ai]" ("" for none; env ZENITH_COMMIT_PREFIX; on resume, the checkpoint's; default: none on the agent's subject, "zenith(<persona>):" on the task-derived fallback)`)
 }
 
 // commitIdentity resolves the commit identity, per field, from (first wins):
@@ -347,6 +349,7 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 		CommitterName:  id.CommitterName,
 		CommitterEmail: id.CommitterEmail,
 		CoAuthors:      id.CoAuthors,
+		CommitPrefix:   commitPrefix(f, os.LookupEnv),
 		Task:           task,
 		Persona:        f.personaInfo,
 		Model:          model,
@@ -413,6 +416,28 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 }
 
 // multiFlag collects a repeatable string flag.
+// optFlag is a string flag that knows whether it was given, so "" can
+// mean "none" rather than "default".
+type optFlag struct {
+	val string
+	set bool
+}
+
+func (o *optFlag) String() string     { return o.val }
+func (o *optFlag) Set(v string) error { o.val, o.set = v, true; return nil }
+
+// commitPrefix resolves --commit-prefix, then ZENITH_COMMIT_PREFIX; nil
+// leaves it to the checkpoint or the harness default.
+func commitPrefix(f runFlags, lookup func(string) (string, bool)) *string {
+	if f.commitPrefix.set {
+		return &f.commitPrefix.val
+	}
+	if v, ok := lookup("ZENITH_COMMIT_PREFIX"); ok {
+		return &v
+	}
+	return nil
+}
+
 type multiFlag []string
 
 func (m *multiFlag) String() string     { return strings.Join(*m, "; ") }

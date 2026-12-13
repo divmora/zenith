@@ -70,6 +70,11 @@ type Config struct {
 	// CoAuthors are "Name <email>" values added to the commit message as
 	// Co-authored-by trailers. When resuming, nil means the checkpoint's.
 	CoAuthors []string
+	// CommitPrefix, when set, starts every commit subject (used as given,
+	// "" for none). nil = no prefix on the agent's own subject, and
+	// "zenith(<persona>): " on the task-derived fallback. When resuming,
+	// nil means the checkpoint's.
+	CommitPrefix *string
 
 	// Verify lists the check commands zenith runs itself after the agent
 	// finishes; nil detects them from the project (see verify.Detect).
@@ -150,6 +155,8 @@ type runner struct {
 	// branch was given explicitly.
 	branchPrefix string
 	result       protocol.Result
+	// commitSubject is the subject the agent gave finish, if any.
+	commitSubject string
 
 	checks    []string         // verification commands (execute phase)
 	baseline  []protocol.Check // the checks before any change
@@ -220,6 +227,9 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 			if cfg.CoAuthors == nil {
 				cfg.CoAuthors = id.CoAuthors
 			}
+		}
+		if cfg.CommitPrefix == nil {
+			cfg.CommitPrefix = cp.CommitPrefix
 		}
 	}
 	cfg.CommitName = firstNonEmpty(cfg.CommitName, "Zenith")
@@ -661,6 +671,9 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 		var in tools.FinishInput
 		_ = json.Unmarshal(end, &in)
 		r.result.Summary = cleanText(in.Summary)
+		if subj := strings.TrimSpace(in.CommitSubject); subj != "" {
+			r.commitSubject = subj // a later finish without one keeps it
+		}
 		if !in.Success {
 			r.result.Status = protocol.StatusFailed
 			r.result.Error = "the agent reported that it could not complete the task"
@@ -773,6 +786,7 @@ func (r *runner) saveCheckpoint(req *llm.Request, plan string) error {
 			CommitterName: r.cfg.CommitterName, CommitterEmail: r.cfg.CommitterEmail,
 			CoAuthors: r.cfg.CoAuthors,
 		},
+		CommitPrefix: r.cfg.CommitPrefix,
 	}
 	data, err := json.MarshalIndent(cp, "", "  ")
 	if err != nil {
@@ -841,14 +855,14 @@ func (r *runner) commit(ctx context.Context) error {
 	if _, err := r.git.Run(ctx, append([]string{"add", "--all", "--", "."}, artefactExcludes...)...); err != nil {
 		return fmt.Errorf("commit failed: %w", err)
 	}
+	subject := commitSubject(r.cfg.Task, r.result.Persona, r.commitSubject, r.result.Summary, r.result.Status, r.cfg.CommitPrefix)
 	staged, err := r.git.Run(ctx, "diff", "--cached", "--name-only")
 	if err != nil {
 		return fmt.Errorf("commit failed: %w", err)
 	}
 	if staged != "" {
 		r.scanStaged(ctx)
-		msg := commitMessage(r.cfg.Task, r.result.Persona, r.result.Summary, r.result.Status, r.commitNotes())
-		msg += coAuthorTrailers(r.cfg.CoAuthors)
+		msg := subject + commitBody(r.result.Summary, r.commitNotes()) + commitTrailers(r.result.Persona, r.cfg.CoAuthors)
 		// user.* is the committer; --author overrides the author. Git runs
 		// with a scrubbed environment, so GIT_AUTHOR_* etc. never apply here.
 		_, err := r.git.Run(ctx,
@@ -874,27 +888,88 @@ func (r *runner) commit(ctx context.Context) error {
 	if files != "" {
 		r.result.Files = strings.Split(files, "\n")
 	}
-	subject, _, _ := strings.Cut(commitMessage(r.cfg.Task, r.result.Persona, "", r.result.Status, nil), "\n")
 	r.emit(protocol.Event{Type: protocol.EventCommitted, Commit: &protocol.Commit{
 		SHA: head, Branch: r.result.Branch, Message: subject, Files: r.result.Files,
 	}})
 	return nil
 }
 
-func commitMessage(task, persona, summary string, status protocol.Status, notes []string) string {
-	subject := strings.TrimSpace(strings.SplitN(strings.TrimSpace(task), "\n", 2)[0])
-	if len(subject) > 64 {
-		subject = strings.TrimSpace(subject[:61]) + "..."
+// commitSubject picks the commit's subject (issue #31): the agent's own,
+// else a Conventional Commits line opening its summary, else the task's
+// first line. prefix, when set, starts it; by default only the task-derived
+// subject gets "zenith(<persona>): ". Unfinished runs are marked incomplete.
+func commitSubject(task, persona, agent, summary string, status protocol.Status, prefix *string) string {
+	subject := oneLineSubject(agent)
+	if subject == "" {
+		subject = conventionalLine(summary)
 	}
-	prefix := "zenith"
-	if persona != "" {
-		prefix += "(" + persona + ")"
+	fromTask := subject == ""
+	if fromTask {
+		subject = truncateSubject(strings.TrimSpace(strings.SplitN(strings.TrimSpace(task), "\n", 2)[0]), 64)
 	}
-	if status != protocol.StatusDone {
-		prefix += " (incomplete)"
+	incomplete := status != protocol.StatusDone
+	if prefix == nil && fromTask {
+		p := "zenith"
+		if persona != "" {
+			p += "(" + persona + ")"
+		}
+		if incomplete {
+			p += " (incomplete)"
+		}
+		return p + ": " + subject
 	}
-	prefix += ": "
-	msg := prefix + subject
+	p := ""
+	if prefix != nil && !strings.ContainsAny(*prefix, "\r\n") {
+		if p = strings.TrimSpace(*prefix); p != "" {
+			p += " "
+		}
+	}
+	if incomplete {
+		subject = "(incomplete) " + subject
+	}
+	return p + subject
+}
+
+// oneLineSubject is s as a single trimmed line, or "" when s isn't a valid
+// agent-supplied subject.
+func oneLineSubject(s string) string {
+	if tools.ValidCommitSubject(s) != nil {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+// conventionalRE matches a Conventional Commits header such as
+// "perf(api)!: batch lookups".
+var conventionalRE = regexp.MustCompile(`^[a-z][a-z0-9-]*(\([^()\r\n]+\))?!?: \S`)
+
+// conventionalLine returns the summary's first line when it is a
+// Conventional Commits header short enough to be a subject.
+func conventionalLine(summary string) string {
+	first := strings.TrimSpace(strings.SplitN(strings.TrimSpace(summary), "\n", 2)[0])
+	if !conventionalRE.MatchString(first) {
+		return ""
+	}
+	return oneLineSubject(first)
+}
+
+// truncateSubject cuts s to at most max characters, at a word boundary
+// where there is one, marking the cut with "...".
+func truncateSubject(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	cut := string(r[:max-3])
+	if i := strings.LastIndexByte(cut, ' '); i > len(cut)/2 {
+		cut = cut[:i]
+	}
+	return strings.TrimRight(cut, " ,;:.-") + "..."
+}
+
+// commitBody is the summary and notes, each after a blank line.
+func commitBody(summary string, notes []string) string {
+	var msg string
 	if summary != "" {
 		msg += "\n\n" + summary
 	}
@@ -904,14 +979,14 @@ func commitMessage(task, persona, summary string, status protocol.Status, notes 
 	return msg
 }
 
-// coAuthorTrailers formats Co-authored-by trailers, with the blank line
-// that separates them from the message body.
-func coAuthorTrailers(coAuthors []string) string {
-	if len(coAuthors) == 0 {
-		return ""
-	}
+// commitTrailers records that zenith (and which persona) wrote the change,
+// plus Co-authored-by trailers, after a blank line.
+func commitTrailers(persona string, coAuthors []string) string {
 	var b strings.Builder
-	b.WriteString("\n")
+	b.WriteString("\n\nGenerated-by: zenith")
+	if persona != "" {
+		b.WriteString("\nZenith-Persona: " + persona)
+	}
 	for _, c := range coAuthors {
 		b.WriteString("\nCo-authored-by: " + c)
 	}
@@ -936,6 +1011,9 @@ func validIdentity(cfg Config) error {
 		if !identityRE.MatchString(c) {
 			return fmt.Errorf("invalid co-author %q: want \"Name <email>\"", c)
 		}
+	}
+	if p := cfg.CommitPrefix; p != nil && strings.ContainsAny(*p, "\r\n") {
+		return fmt.Errorf("invalid commit prefix %q: it must be on one line", *p)
 	}
 	return nil
 }

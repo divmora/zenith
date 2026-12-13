@@ -272,6 +272,9 @@ type Checkpoint struct {
 	// a fresh sandbox) commits as the same author and committer. Absent in
 	// checkpoints from older versions.
 	Identity *CommitIdentity `json:"commit_identity,omitempty"`
+	// CommitPrefix is the run's commit subject prefix when one was set
+	// ("" = none); absent = zenith's default.
+	CommitPrefix *string `json:"commit_prefix,omitempty"`
 }
 
 // CommitIdentity is who zenith's commit is attributed to.
