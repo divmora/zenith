@@ -138,8 +138,11 @@ make build
 
 ## Zenith Console
 
-Zenith Console (separate repository) runs Zenith for teams: task intake from issues and chat, a queue,
-sandboxed runs, plan approval in the browser, and history. This repository is the agent and its CLI only.
+[Zenith Console](https://github.com/divmora/zenith-console) ([website](https://divmora.github.io/zenith-console/))
+runs Zenith for teams, self-hosted: tasks from the browser or a GitHub or GitLab issue, plan review in the browser,
+a sandbox per task in Docker or Kubernetes, live progress, pull requests, model profiles, budgets and metrics. It is
+source-available (Elastic License 2.0) with a free core and paid features. This repository is the agent and its CLI
+only (Apache 2.0).
 
 ## Contributing
 
