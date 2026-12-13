@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/divmora/zenith/compare/v0.1.1...v0.2.0) (2026-12-13)
+
+
+### Features
+
+* make the commit author and committer configurable ([#29](https://github.com/divmora/zenith/issues/29)) ([a073691](https://github.com/divmora/zenith/commit/a073691b6afb1fd15f591e1dcf6b472bab2622ce)), closes [#28](https://github.com/divmora/zenith/issues/28)
+
 ## [0.1.1](https://github.com/divmora/zenith/compare/v0.1.0...v0.1.1) (2026-12-13)
 
 
