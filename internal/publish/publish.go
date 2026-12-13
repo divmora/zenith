@@ -245,6 +245,9 @@ func Body(res *protocol.Result, base string, limit int) string {
 		meta = append(meta, "Persona: "+code(res.Persona))
 	}
 	meta = append(meta, fmt.Sprintf("Steps: %d", res.Steps), fmt.Sprintf("Tokens: %d", res.Usage.Total()))
+	if c := res.Usage.CostString(); c != "" {
+		meta = append(meta, "Cost: "+c)
+	}
 	if res.BaseSHA != "" {
 		meta = append(meta, "Base: "+code(short(res.BaseSHA))+" ("+code(base)+")")
 	}

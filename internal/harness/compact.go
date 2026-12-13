@@ -155,7 +155,7 @@ func (r *runner) summarize(ctx context.Context, req *llm.Request) error {
 	if err != nil {
 		return err
 	}
-	r.addUsage(resp.Usage)
+	r.addUsage(resp)
 	summary := cleanText(resp.Message.Text)
 	if summary == "" {
 		return fmt.Errorf("the model returned an empty summary")

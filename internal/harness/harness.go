@@ -46,9 +46,17 @@ type Config struct {
 	Tools     *tools.Set // execute phase; nil = tools.Default()
 	PlanTools *tools.Set // plan phase; nil = tools.Planning()
 	ToolEnv   *tools.Env
-	MaxSteps  int           // model calls in this invocation; 0 = 100
-	MaxTokens int           // tokens over the whole task; 0 = 5,000,000
-	Timeout   time.Duration // this invocation; 0 = 1 hour
+	MaxSteps  int // model calls in this invocation; 0 = 100
+	MaxTokens int // tokens over the whole task; 0 = 5,000,000
+	// MaxCost is the most the whole task may cost, in Currency; 0 = no
+	// limit. It needs a price for every model.
+	MaxCost float64
+	// Prices are per-model prices (key provider:model; "" for every
+	// model without its own). With them, usage reports a cost.
+	Prices map[string]llm.Price
+	// Currency of Prices and MaxCost; "" = the checkpoint's, else USD.
+	Currency string
+	Timeout  time.Duration // this invocation; 0 = 1 hour
 	// Branch to create for the work; "" = BranchPrefix + <slug>-<random>.
 	// When resuming, "" means the checkpoint's branch.
 	Branch string
@@ -148,9 +156,12 @@ type runner struct {
 	git    gitx.Git
 	seq    int
 	phase  protocol.Phase
-	usage  protocol.Usage
-	rounds int
-	branch string // branch for the execute phase
+	usage  protocol.Usage // token totals; cost lives in models
+	models []protocol.ModelUsage
+	// currency of the costs in models.
+	currency string
+	rounds   int
+	branch   string // branch for the execute phase
 	// branchPrefix is the prefix branch was generated with; "" when the
 	// branch was given explicitly.
 	branchPrefix string
@@ -248,7 +259,7 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 		Persona:   personaName(cfg.Persona),
 		Model:     cfg.Model.Name(),
 		StartedAt: time.Now().UTC(),
-		Limits: protocol.Limits{MaxSteps: cfg.MaxSteps, MaxTokens: cfg.MaxTokens, TimeoutS: int64(cfg.Timeout / time.Second),
+		Limits: protocol.Limits{MaxSteps: cfg.MaxSteps, MaxTokens: cfg.MaxTokens, MaxCost: max(cfg.MaxCost, 0), TimeoutS: int64(cfg.Timeout / time.Second),
 			MaxFixAttempts: cfg.MaxFixAttempts, MaxFixSteps: max(cfg.MaxFixSteps, 0), ContextTokens: cfg.ContextTokens},
 	}
 	req, warnings, err := r.setup(ctx)
@@ -326,7 +337,7 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 		r.removeWorktree() // planning changed nothing; keep no checkout around
 	}
 	r.redactResult()
-	r.result.Usage = r.usage
+	r.result.Usage = r.usageSnapshot(false)
 	r.result.FinishedAt = time.Now().UTC()
 	if endErr != nil {
 		r.result.Status = protocol.StatusFailed
@@ -357,6 +368,9 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 		return nil, nil, errors.New("approval notes need a resume with approve")
 	case cp != nil && len(cp.Messages) == 0:
 		return nil, nil, errors.New("checkpoint has no conversation")
+	}
+	if err := r.setupCost(cp); err != nil {
+		return nil, nil, err
 	}
 	planning := (cp == nil && cfg.PlanFirst) || (cp != nil && !cfg.Approve)
 	if planning && cfg.CheckpointPath == "" {
@@ -423,6 +437,7 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 	req := &llm.Request{System: prompt.System(r.cfg.ToolEnv.WS.Root, cfg.Persona), Cache: true}
 	if cp != nil {
 		r.usage = cp.Usage
+		r.usage.Cost, r.usage.Currency, r.usage.Models = nil, "", nil
 		r.rounds = cp.Rounds
 		r.result.Plan = cp.Plan
 		req.Messages = append([]llm.Message(nil), cp.Messages...)
@@ -608,6 +623,8 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 		case r.usage.Total() >= r.cfg.MaxTokens:
 			r.stop(protocol.StatusBudgetExceeded, fmt.Sprintf("token limit reached (%d of %d)", r.usage.Total(), r.cfg.MaxTokens))
 			return outcome{}
+		case r.overCost():
+			return outcome{}
 		case ctx.Err() != nil:
 			r.stopCtx(parent)
 			return outcome{}
@@ -626,7 +643,7 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 			}
 			return outcome{}
 		}
-		r.addUsage(resp.Usage)
+		r.addUsage(resp)
 		r.lastInput = resp.Usage.InputTokens
 		req.Messages = append(req.Messages, resp.Message)
 		text := cleanText(resp.Message.Text)
@@ -778,7 +795,7 @@ func (r *runner) saveCheckpoint(req *llm.Request, plan string) error {
 		Plan:         plan,
 		Persona:      r.cfg.Persona,
 		Messages:     req.Messages,
-		Usage:        r.usage,
+		Usage:        r.usageSnapshot(true),
 		Rounds:       r.rounds,
 		CreatedAt:    time.Now().UTC(),
 		Identity: &protocol.CommitIdentity{
@@ -837,16 +854,6 @@ func (r *runner) stopCtx(parent context.Context) {
 		return
 	}
 	r.stop(protocol.StatusBudgetExceeded, fmt.Sprintf("time limit reached (%s)", r.cfg.Timeout))
-}
-
-func (r *runner) addUsage(u llm.Usage) {
-	r.usage.InputTokens += u.InputTokens
-	r.usage.OutputTokens += u.OutputTokens
-	r.usage.CachedInputTokens += u.CachedInputTokens
-	r.usage.CacheWriteTokens += u.CacheWriteTokens
-	r.usage.ModelCalls++
-	u2 := r.usage
-	r.emit(protocol.Event{Type: protocol.EventUsage, Step: r.result.Steps, Usage: &u2})
 }
 
 // commit stages everything and commits it on the run's branch. The model

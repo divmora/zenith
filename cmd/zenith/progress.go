@@ -147,7 +147,11 @@ func (p *progress) event(e protocol.Event) {
 		if r.Verified != nil && !*r.Verified {
 			status += " (not verified: zenith's checks did not all pass)"
 		}
-		p.printf("\n%s after %d step(s), %d tokens (%d cached)\n", status, r.Steps, r.Usage.Total(), r.Usage.CachedInputTokens)
+		cost := ""
+		if c := r.Usage.CostString(); c != "" {
+			cost = ", " + c
+		}
+		p.printf("\n%s after %d step(s), %d tokens (%d cached)%s\n", status, r.Steps, r.Usage.Total(), r.Usage.CachedInputTokens, cost)
 		if r.Error != "" {
 			p.printf("  %s\n", r.Error)
 		}

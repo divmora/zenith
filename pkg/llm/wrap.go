@@ -40,6 +40,9 @@ func (r *retrying) Chat(ctx context.Context, req *Request, handler EventHandler)
 		h, emitted := trackEmitted(handler)
 		resp, err := r.Client.Chat(ctx, req, h)
 		if err == nil {
+			if resp.Client == "" {
+				resp.Client = r.Name()
+			}
 			return resp, nil
 		}
 		lastErr = err

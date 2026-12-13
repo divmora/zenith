@@ -6,6 +6,8 @@ package protocol
 
 import (
 	"encoding/json"
+	"math"
+	"strconv"
 	"time"
 
 	"github.com/divmora/zenith/pkg/llm"
@@ -20,7 +22,7 @@ const (
 	ExitInternal         = 1  // zenith itself failed (bad setup, I/O error, bug)
 	ExitUsage            = 2  // invalid flags or arguments
 	ExitAwaitingApproval = 10 // a plan is waiting for approval (M3)
-	ExitBudgetExceeded   = 20 // a step, token or time limit was reached
+	ExitBudgetExceeded   = 20 // a step, token, cost or time limit was reached
 	ExitFailed           = 30 // the agent could not complete the task
 )
 
@@ -148,10 +150,38 @@ type Usage struct {
 	CachedInputTokens int `json:"cached_input_tokens,omitempty"`
 	CacheWriteTokens  int `json:"cache_write_tokens,omitempty"`
 	ModelCalls        int `json:"model_calls"`
+	// Cost is what the model calls cost at the prices zenith was given
+	// (--price), in Currency. Absent when a model that was used has no
+	// price.
+	Cost     *float64 `json:"cost,omitempty"`
+	Currency string   `json:"currency,omitempty"`
+	// Models breaks usage down by the model that answered, when more than
+	// one did (fallbacks, or a resume with another model). Checkpoints
+	// always carry it.
+	Models []ModelUsage `json:"models,omitempty"`
 }
 
 // Total is input plus output tokens.
 func (u Usage) Total() int { return u.InputTokens + u.OutputTokens }
+
+// CostString is the cost for people, e.g. "0.4213 USD"; "" when unknown.
+func (u Usage) CostString() string {
+	if u.Cost == nil {
+		return ""
+	}
+	return strconv.FormatFloat(math.Round(*u.Cost*1e4)/1e4, 'f', -1, 64) + " " + u.Currency
+}
+
+// ModelUsage is the usage of one model (provider:model).
+type ModelUsage struct {
+	Model             string   `json:"model"`
+	InputTokens       int      `json:"input_tokens"`
+	OutputTokens      int      `json:"output_tokens"`
+	CachedInputTokens int      `json:"cached_input_tokens,omitempty"`
+	CacheWriteTokens  int      `json:"cache_write_tokens,omitempty"`
+	ModelCalls        int      `json:"model_calls"`
+	Cost              *float64 `json:"cost,omitempty"` // absent when the model has no price
+}
 
 // TaskInfo is sent with task_started.
 type TaskInfo struct {
@@ -174,12 +204,13 @@ type Commit struct {
 
 // Limits are the budgets a run was given.
 type Limits struct {
-	MaxSteps       int   `json:"max_steps"`
-	MaxTokens      int   `json:"max_tokens"`
-	TimeoutS       int64 `json:"timeout_s"`
-	MaxFixAttempts int   `json:"max_fix_attempts,omitempty"`
-	MaxFixSteps    int   `json:"max_fix_steps,omitempty"` // model calls per fix round
-	ContextTokens  int   `json:"context_tokens,omitempty"`
+	MaxSteps       int     `json:"max_steps"`
+	MaxTokens      int     `json:"max_tokens"`
+	MaxCost        float64 `json:"max_cost,omitempty"` // in Usage.Currency; 0 = no limit
+	TimeoutS       int64   `json:"timeout_s"`
+	MaxFixAttempts int     `json:"max_fix_attempts,omitempty"`
+	MaxFixSteps    int     `json:"max_fix_steps,omitempty"` // model calls per fix round
+	ContextTokens  int     `json:"context_tokens,omitempty"`
 }
 
 // Result is the outcome of a run. It is written to the result file and sent
@@ -265,7 +296,7 @@ type Checkpoint struct {
 	Plan         string        `json:"plan"`
 	Persona      *Persona      `json:"persona,omitempty"`
 	Messages     []llm.Message `json:"messages"`
-	Usage        Usage         `json:"usage"`  // over the whole task so far
+	Usage        Usage         `json:"usage"`  // over the whole task so far, with cost by model
 	Rounds       int           `json:"rounds"` // plans proposed so far (1 + feedback rounds)
 	CreatedAt    time.Time     `json:"created_at"`
 	// Identity is the commit identity of the run, so a resume (possibly in
