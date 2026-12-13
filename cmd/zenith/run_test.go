@@ -400,3 +400,25 @@ func TestCommitPrefixResolution(t *testing.T) {
 		t.Errorf("empty flag should win over env: %v", p)
 	}
 }
+
+func TestParsePrices(t *testing.T) {
+	got, err := parsePrices("1,2; Bedrock:anthropic.m-v1:0=3,0.3,3.75,15", []string{"bedrock:anthropic.m-v1:0=4,8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]llm.Price{
+		"":                         {Input: 1, CachedInput: 1, CacheWrite: 1, Output: 2},
+		"bedrock:anthropic.m-v1:0": {Input: 4, CachedInput: 4, CacheWrite: 4, Output: 8},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("prices = %+v", got)
+	}
+	if got, err := parsePrices("", nil); got != nil || err != nil {
+		t.Errorf("none: %v %v", got, err)
+	}
+	for _, bad := range []string{"nomodel=1,2", "a:b=1"} {
+		if _, err := parsePrices(bad, nil); err == nil {
+			t.Errorf("%q: want error", bad)
+		}
+	}
+}

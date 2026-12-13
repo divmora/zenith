@@ -75,6 +75,9 @@ func (c *Client) Chat(ctx context.Context, req *llm.Request, handler llm.EventHa
 	if out.Model == "" {
 		out.Model = c.ModelName
 	}
+	if out.Client == "" {
+		out.Client = c.ModelName
+	}
 	if handler != nil {
 		for _, r := range out.Message.Reasoning {
 			if r.Text != "" {

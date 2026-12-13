@@ -76,6 +76,15 @@ Long runs are compacted to fit `--context-tokens`; when the provider doesn't cac
 trimmed sooner. Without `--worktree`, your checkout is switched back to its branch at the end; the work stays on
 the run's branch, and a branch that got no commit is deleted.
 
+Token usage is always reported. To get the cost too, give prices per 1M tokens, since they differ by provider,
+region and contract and zenith ships none: `--price 3,0.3,3.75,15` (input, cached input, cache write, output)
+for every model, or `--price bedrock:<model-id>=3,15` for one (input and output only: cache reads and writes are
+then charged at the input price). `ZENITH_PRICES` takes the same entries separated by `;`; `--price-currency`
+(or `ZENITH_PRICE_CURRENCY`, default `USD`) labels them. The result, the `usage` events and checkpoints then
+carry `usage.cost` and `usage.currency`, accumulated across `resume`; `usage.models` breaks tokens and cost down
+by model when a fallback (or a resume with another model) answered. `--max-cost 5` stops the task, with exit 20,
+before a model call once it has cost that much; it needs a price for every model.
+
 Progress goes to stderr; the result JSON to stdout (or `--result FILE`); `--events FILE` writes one JSON event
 per line (`--events-level summary` leaves out tool and check output). Secret values are replaced with
 `[REDACTED]` in events and the result (`--no-redact` to keep them). `steps` counts the model calls of this

@@ -146,6 +146,10 @@ type Response struct {
 	RawStop    string // the provider's own stop/finish reason
 	Model      string
 	Usage      Usage
+	// Client is the Name of the client that produced the reply
+	// (provider:model). With fallbacks it says which model answered.
+	// Clients built by New set it.
+	Client string
 }
 
 // EventType identifies a streaming event.

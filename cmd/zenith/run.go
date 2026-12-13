@@ -41,6 +41,7 @@ plan; zenith saves --checkpoint and exits 10. Continue with zenith resume.
 
 Output: progress for humans on stderr; the result JSON on stdout (or in
 --result). With --events, a JSON event per line (use "-" for stdout).
+With --price, usage also reports the cost; --max-cost limits it.
 Exit codes: 0 done, 10 awaiting plan approval, 20 budget exceeded,
 30 task failed, 1 internal error, 2 invalid usage.
 
@@ -74,6 +75,9 @@ type runFlags struct {
 	commitName, commitEmail          string
 	coAuthors                        multiFlag
 	commitPrefix                     optFlag
+	prices                           multiFlag
+	priceCurrency                    string
+	maxCost                          float64
 }
 
 // commonFlags registers the flags run and resume share.
@@ -82,6 +86,9 @@ func commonFlags(fs *flag.FlagSet, f *runFlags) {
 	fs.IntVar(&f.maxSteps, "max-steps", 100, "maximum model calls")
 	fs.IntVar(&f.maxTokens, "max-tokens", 5_000_000, "maximum input+output tokens over the run")
 	fs.DurationVar(&f.timeout, "timeout", time.Hour, "maximum run time")
+	fs.Float64Var(&f.maxCost, "max-cost", 0, "maximum cost of the whole task, in --price-currency (needs --price for every model; 0 = no limit)")
+	fs.Var(&f.prices, "price", "[PROVIDER:MODEL=]INPUT,OUTPUT or ...=INPUT,CACHED_INPUT,CACHE_WRITE,OUTPUT, per 1M tokens (repeatable; without a model it applies to every model without its own; env ZENITH_PRICES, ;-separated)")
+	fs.StringVar(&f.priceCurrency, "price-currency", "", "currency of --price and --max-cost, reported with the cost (env ZENITH_PRICE_CURRENCY; on resume, the checkpoint's; default USD)")
 	fs.StringVar(&f.events, "events", "", "write JSON events to this file (- for stdout)")
 	fs.StringVar(&f.result, "result", "", "write the result JSON to this file instead of stdout")
 	fs.StringVar(&f.branch, "branch", "", "branch to create (default <branch-prefix><task-slug>-<random>; on resume, overrides the checkpoint's branch)")
@@ -302,6 +309,13 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 		cfg.Region = os.Getenv("AWS_REGION")
 		cfgs = append(cfgs, cfg)
 	}
+	prices, err := parsePrices(os.Getenv("ZENITH_PRICES"), f.prices)
+	if err != nil {
+		return f.fail(stderr, "%v", err)
+	}
+	if f.maxCost < 0 {
+		return f.fail(stderr, "--max-cost must not be negative")
+	}
 	model, err := llm.NewChain(cfgs, logger)
 	if err != nil {
 		return f.fail(stderr, "%v", err)
@@ -373,6 +387,9 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 		ToolEnv:        tools.DefaultEnv(ws, policy.CommandEnv(extra)),
 		MaxSteps:       f.maxSteps,
 		MaxTokens:      f.maxTokens,
+		MaxCost:        f.maxCost,
+		Prices:         prices,
+		Currency:       firstTrimmed(f.priceCurrency, os.Getenv("ZENITH_PRICE_CURRENCY")),
 		Timeout:        f.timeout,
 		Branch:         f.branch,
 		BranchPrefix:   firstTrimmed(f.branchPrefix, os.Getenv("ZENITH_BRANCH_PREFIX")),
@@ -436,6 +453,39 @@ func commitPrefix(f runFlags, lookup func(string) (string, bool)) *string {
 		return &v
 	}
 	return nil
+}
+
+// parsePrices reads ZENITH_PRICES (entries separated by ;) and then the
+// --price flags, which win per model. Keys are provider:model specs, ""
+// for the default price.
+func parsePrices(env string, flags []string) (map[string]llm.Price, error) {
+	entries := strings.Split(env, ";")
+	entries = append(entries, flags...)
+	out := map[string]llm.Price{}
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		key, val := "", e
+		if i := strings.LastIndex(e, "="); i >= 0 {
+			key, val = strings.TrimSpace(e[:i]), e[i+1:]
+			cfg, err := llm.ParseSpec(key)
+			if err != nil {
+				return nil, fmt.Errorf("price %q: %w", e, err)
+			}
+			key = cfg.String()
+		}
+		p, err := llm.ParsePrice(val)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = p
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 type multiFlag []string

@@ -55,7 +55,7 @@ zenith version
 ```
 
 - **Inputs**: flags, plus `ZENITH_*` env vars; secrets (API keys, git tokens) come **only** from env vars.
-- **Limits**: `--max-steps`, `--max-tokens`, `--max-cost`, `--timeout`.
+- **Limits**: `--max-steps`, `--max-tokens`, `--max-cost` (with per-model `--price`), `--timeout`.
 - **Output**: newline-delimited JSON events (versioned schema in `pkg/protocol`) on stdout or a file;
   human-readable progress on stderr.
   Events: `task_started`, `phase_changed`, `assistant_text`, `tool_call`, `tool_result`, `plan_proposed`,
