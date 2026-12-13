@@ -57,6 +57,7 @@ type runFlags struct {
 	maxSteps, maxTokens              int
 	timeout                          time.Duration
 	events, result, branch           string
+	branchPrefix                     string
 	allowDirty, quiet, noStream      bool
 	worktree                         bool
 	worktreeDir                      string
@@ -82,7 +83,8 @@ func commonFlags(fs *flag.FlagSet, f *runFlags) {
 	fs.DurationVar(&f.timeout, "timeout", time.Hour, "maximum run time")
 	fs.StringVar(&f.events, "events", "", "write JSON events to this file (- for stdout)")
 	fs.StringVar(&f.result, "result", "", "write the result JSON to this file instead of stdout")
-	fs.StringVar(&f.branch, "branch", "", "branch to create (default zenith/<task-slug>-<random>)")
+	fs.StringVar(&f.branch, "branch", "", "branch to create (default <branch-prefix><task-slug>-<random>; on resume, overrides the checkpoint's branch)")
+	fs.StringVar(&f.branchPrefix, "branch-prefix", "", "prefix of generated branch names, e.g. ai/ (env ZENITH_BRANCH_PREFIX; on resume, the checkpoint's; default zenith/)")
 	fs.BoolVar(&f.allowDirty, "allow-dirty", false, "start even if the work tree has uncommitted changes (they are committed with the result)")
 	fs.BoolVar(&f.worktree, "worktree", false, "work in a new git worktree; your checkout (branch, uncommitted changes) is not touched")
 	fs.StringVar(&f.worktreeDir, "worktree-dir", "", "where to create the worktree (default: user cache dir, zenith/worktrees/...)")
@@ -370,6 +372,7 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 		MaxTokens:      f.maxTokens,
 		Timeout:        f.timeout,
 		Branch:         f.branch,
+		BranchPrefix:   firstTrimmed(f.branchPrefix, os.Getenv("ZENITH_BRANCH_PREFIX")),
 		AllowDirty:     f.allowDirty,
 		Logger:         logger,
 		Emit: func(e protocol.Event) {

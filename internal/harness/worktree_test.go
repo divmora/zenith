@@ -169,7 +169,7 @@ func TestWorktreeSetupErrors(t *testing.T) {
 
 func TestDefaultWorktreeDir(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", "/cache")
-	got, err := DefaultWorktreeDir("/src/myrepo", "zenith/fix-bug-abc123", false)
+	got, err := DefaultWorktreeDir("/src/myrepo", "zenith/fix-bug-abc123", "", false)
 	if err != nil || got != "/cache/zenith/worktrees/myrepo-fix-bug-abc123" {
 		t.Errorf("got %q %v", got, err)
 	}

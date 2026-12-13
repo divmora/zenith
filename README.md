@@ -58,9 +58,15 @@ that push rules require. Each field is taken from the first that is set: `--comm
 `--co-author "Name <email>"` (repeatable) adds a `Co-authored-by:` trailer, so the commit still records that an
 agent wrote it. The identity is saved in the checkpoint, so `resume` in a fresh sandbox commits the same way.
 
+Branches are named `zenith/<task-slug>-<random>` unless `--branch` gives the whole name. For a remote whose push
+rules require a pattern such as `^(feature|fix|ai)/`, set `--branch-prefix ai/` (or `ZENITH_BRANCH_PREFIX`) to get
+`ai/fix-pagination-3f9a2c`; the prefix is used as given, so add the `/` yourself. The prefix is saved in the
+checkpoint and left out of default worktree names. On `resume`, `--branch` replaces the checkpoint's branch, and
+a different `--branch-prefix` moves a generated branch under the new prefix, keeping its suffix.
+
 Long runs are compacted to fit `--context-tokens`; when the provider doesn't cache prompts, old tool output is
 trimmed sooner. Without `--worktree`, your checkout is switched back to its branch at the end; the work stays on
-the `zenith/` branch, and a branch that got no commit is deleted.
+the run's branch, and a branch that got no commit is deleted.
 
 Progress goes to stderr; the result JSON to stdout (or `--result FILE`); `--events FILE` writes one JSON event
 per line (`--events-level summary` leaves out tool and check output). Secret values are replaced with
