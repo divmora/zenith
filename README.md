@@ -51,6 +51,13 @@ Each fix round gets `--max-fix-steps` model calls (default 15) before zenith che
 - Files in a language with no toolchain in the sandbox are listed in `uncovered_files`; the agent is told
   which toolchains exist.
 
+zenith commits as `Zenith <zenith@noreply.divmora.com>` unless told otherwise, e.g. to match a service account
+that push rules require. Each field is taken from the first that is set: `--commit-name` / `--commit-email`
+(author and committer), `ZENITH_COMMIT_NAME` / `ZENITH_COMMIT_EMAIL`, the checkpoint (on `resume`), then
+`GIT_AUTHOR_*` for the author and `GIT_COMMITTER_*` for the committer; the committer defaults to the author.
+`--co-author "Name <email>"` (repeatable) adds a `Co-authored-by:` trailer, so the commit still records that an
+agent wrote it. The identity is saved in the checkpoint, so `resume` in a fresh sandbox commits the same way.
+
 Long runs are compacted to fit `--context-tokens`; when the provider doesn't cache prompts, old tool output is
 trimmed sooner. Without `--worktree`, your checkout is switched back to its branch at the end; the work stays on
 the `zenith/` branch, and a branch that got no commit is deleted.

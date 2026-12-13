@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -345,5 +346,41 @@ func TestEventsLevelSummary(t *testing.T) {
 	var stderr2 bytes.Buffer
 	if code := run([]string{"run", "--task", "x", "--workspace", dir, "--model", "fake:m", "--events-level", "verbose"}, &stdout, &stderr2); code != protocol.ExitUsage {
 		t.Errorf("bad --events-level accepted: exit %d", code)
+	}
+}
+
+func TestCommitIdentityResolution(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	gitEnv := map[string]string{
+		"GIT_AUTHOR_NAME": "Ann", "GIT_AUTHOR_EMAIL": "ann@x", "GIT_COMMITTER_NAME": "Cid", "GIT_COMMITTER_EMAIL": "cid@x",
+	}
+	// GIT_* only: author and committer kept apart.
+	id := commitIdentity(runFlags{}, nil, env(gitEnv))
+	if id.AuthorName != "Ann" || id.AuthorEmail != "ann@x" || id.CommitterName != "Cid" || id.CommitterEmail != "cid@x" {
+		t.Errorf("GIT_* = %+v", id)
+	}
+	// ZENITH_COMMIT_* beats GIT_* for both; flags beat both.
+	zen := map[string]string{"ZENITH_COMMIT_NAME": "Zed", "ZENITH_COMMIT_EMAIL": "zed@x"}
+	for k, v := range gitEnv {
+		zen[k] = v
+	}
+	id = commitIdentity(runFlags{commitEmail: "flag@x"}, nil, env(zen))
+	if id.AuthorName != "Zed" || id.CommitterName != "Zed" || id.AuthorEmail != "flag@x" || id.CommitterEmail != "flag@x" {
+		t.Errorf("precedence = %+v", id)
+	}
+	// Nothing set: empty, so the harness defaults apply.
+	if id = commitIdentity(runFlags{}, nil, env(nil)); !reflect.DeepEqual(id, protocol.CommitIdentity{}) {
+		t.Errorf("defaults = %+v", id)
+	}
+	// Resume: the checkpoint beats GIT_*, flags beat the checkpoint.
+	cp := &protocol.Checkpoint{Identity: &protocol.CommitIdentity{AuthorName: "Saved", AuthorEmail: "saved@x",
+		CommitterName: "Saved", CommitterEmail: "saved@x", CoAuthors: []string{"Z <z@x>"}}}
+	id = commitIdentity(runFlags{commitName: "New"}, cp, env(gitEnv))
+	if id.AuthorName != "New" || id.AuthorEmail != "saved@x" || id.CommitterEmail != "saved@x" || len(id.CoAuthors) != 1 {
+		t.Errorf("resume = %+v", id)
+	}
+	id = commitIdentity(runFlags{coAuthors: multiFlag{"A <a@x>", "B <b@x>"}}, cp, env(nil))
+	if len(id.CoAuthors) != 2 || id.CoAuthors[0] != "A <a@x>" {
+		t.Errorf("--co-author should replace the checkpoint's: %+v", id.CoAuthors)
 	}
 }

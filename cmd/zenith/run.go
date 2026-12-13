@@ -70,6 +70,8 @@ type runFlags struct {
 	checkTimeout                     time.Duration
 	verbose                          bool
 	passEnv                          string
+	commitName, commitEmail          string
+	coAuthors                        multiFlag
 }
 
 // commonFlags registers the flags run and resume share.
@@ -96,6 +98,42 @@ func commonFlags(fs *flag.FlagSet, f *runFlags) {
 	fs.BoolVar(&f.quiet, "quiet", false, "no progress on stderr")
 	fs.BoolVar(&f.noStream, "no-stream", false, "use non-streaming model calls")
 	fs.BoolVar(&f.verbose, "verbose", false, "debug logging on stderr")
+	fs.StringVar(&f.commitName, "commit-name", "", "author and committer name of zenith's commit (env ZENITH_COMMIT_NAME, then GIT_AUTHOR_NAME / GIT_COMMITTER_NAME; default Zenith)")
+	fs.StringVar(&f.commitEmail, "commit-email", "", "author and committer email of zenith's commit (env ZENITH_COMMIT_EMAIL, then GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL; default zenith@noreply.divmora.com)")
+	fs.Var(&f.coAuthors, "co-author", `add a "Co-authored-by: Name <email>" trailer to zenith's commit (repeatable)`)
+}
+
+// commitIdentity resolves the commit identity, per field, from (first wins):
+// the flag, ZENITH_COMMIT_*, the checkpoint (on resume), GIT_AUTHOR_* or
+// GIT_COMMITTER_*. Empty fields get the harness defaults (the committer
+// defaults to the author). --co-author replaces the checkpoint's list.
+func commitIdentity(f runFlags, cp *protocol.Checkpoint, getenv func(string) string) protocol.CommitIdentity {
+	var saved protocol.CommitIdentity
+	if cp != nil && cp.Identity != nil {
+		saved = *cp.Identity
+	}
+	name := firstTrimmed(f.commitName, getenv("ZENITH_COMMIT_NAME"))
+	email := firstTrimmed(f.commitEmail, getenv("ZENITH_COMMIT_EMAIL"))
+	id := protocol.CommitIdentity{
+		AuthorName:     firstTrimmed(name, saved.AuthorName, getenv("GIT_AUTHOR_NAME")),
+		AuthorEmail:    firstTrimmed(email, saved.AuthorEmail, getenv("GIT_AUTHOR_EMAIL")),
+		CommitterName:  firstTrimmed(name, saved.CommitterName, getenv("GIT_COMMITTER_NAME")),
+		CommitterEmail: firstTrimmed(email, saved.CommitterEmail, getenv("GIT_COMMITTER_EMAIL")),
+		CoAuthors:      f.coAuthors.list(),
+	}
+	if id.CoAuthors == nil {
+		id.CoAuthors = saved.CoAuthors
+	}
+	return id
+}
+
+func firstTrimmed(vals ...string) string {
+	for _, v := range vals {
+		if v = strings.TrimSpace(v); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func parse(fs *flag.FlagSet, args []string, stderr io.Writer) (int, bool) {
@@ -300,7 +338,13 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 			extra = append(extra, n)
 		}
 	}
+	id := commitIdentity(f, cp, os.Getenv)
 	cfg := harness.Config{
+		CommitName:     id.AuthorName,
+		CommitEmail:    id.AuthorEmail,
+		CommitterName:  id.CommitterName,
+		CommitterEmail: id.CommitterEmail,
+		CoAuthors:      id.CoAuthors,
 		Task:           task,
 		Persona:        f.personaInfo,
 		Model:          model,
