@@ -54,8 +54,15 @@ type Config struct {
 	// AllowDirty lets a run start with uncommitted changes, which then end
 	// up in zenith's commit.
 	AllowDirty bool
-	// CommitName and CommitEmail set the author and committer.
-	CommitName, CommitEmail string
+	// CommitName and CommitEmail set the author (default Zenith
+	// <zenith@noreply.divmora.com>); CommitterName and CommitterEmail set
+	// the committer (default: the author). When resuming, empty values are
+	// taken from the checkpoint first.
+	CommitName, CommitEmail       string
+	CommitterName, CommitterEmail string
+	// CoAuthors are "Name <email>" values added to the commit message as
+	// Co-authored-by trailers. When resuming, nil means the checkpoint's.
+	CoAuthors []string
 
 	// Verify lists the check commands zenith runs itself after the agent
 	// finishes; nil detects them from the project (see verify.Detect).
@@ -192,12 +199,23 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 	if cfg.ContextTokens <= 0 {
 		cfg.ContextTokens = defaultContextTokens
 	}
-	cfg.CommitName = firstNonEmpty(cfg.CommitName, "Zenith")
-	cfg.CommitEmail = firstNonEmpty(cfg.CommitEmail, "zenith@noreply.divmora.com")
 	if cp := cfg.Resume; cp != nil {
 		cfg.Task = cp.Task
 		cfg.Persona = cp.Persona
+		if id := cp.Identity; id != nil {
+			cfg.CommitName = firstNonEmpty(cfg.CommitName, id.AuthorName)
+			cfg.CommitEmail = firstNonEmpty(cfg.CommitEmail, id.AuthorEmail)
+			cfg.CommitterName = firstNonEmpty(cfg.CommitterName, id.CommitterName)
+			cfg.CommitterEmail = firstNonEmpty(cfg.CommitterEmail, id.CommitterEmail)
+			if cfg.CoAuthors == nil {
+				cfg.CoAuthors = id.CoAuthors
+			}
+		}
 	}
+	cfg.CommitName = firstNonEmpty(cfg.CommitName, "Zenith")
+	cfg.CommitEmail = firstNonEmpty(cfg.CommitEmail, "zenith@noreply.divmora.com")
+	cfg.CommitterName = firstNonEmpty(cfg.CommitterName, cfg.CommitName)
+	cfg.CommitterEmail = firstNonEmpty(cfg.CommitterEmail, cfg.CommitEmail)
 
 	r := &runner{cfg: cfg, repo: gitx.Git{Dir: cfg.ToolEnv.WS.Root}, touched: map[string]bool{}}
 	if !cfg.NoRedact {
@@ -305,6 +323,9 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 	cfg := r.cfg
 	if strings.TrimSpace(cfg.Task) == "" {
 		return nil, nil, errors.New("task is empty")
+	}
+	if err := validIdentity(cfg); err != nil {
+		return nil, nil, err
 	}
 	cp := cfg.Resume
 	switch {
@@ -706,6 +727,11 @@ func (r *runner) saveCheckpoint(req *llm.Request, plan string) error {
 		Usage:      r.usage,
 		Rounds:     r.rounds,
 		CreatedAt:  time.Now().UTC(),
+		Identity: &protocol.CommitIdentity{
+			AuthorName: r.cfg.CommitName, AuthorEmail: r.cfg.CommitEmail,
+			CommitterName: r.cfg.CommitterName, CommitterEmail: r.cfg.CommitterEmail,
+			CoAuthors: r.cfg.CoAuthors,
+		},
 	}
 	data, err := json.MarshalIndent(cp, "", "  ")
 	if err != nil {
@@ -781,9 +807,13 @@ func (r *runner) commit(ctx context.Context) error {
 	if staged != "" {
 		r.scanStaged(ctx)
 		msg := commitMessage(r.cfg.Task, r.result.Persona, r.result.Summary, r.result.Status, r.commitNotes())
+		msg += coAuthorTrailers(r.cfg.CoAuthors)
+		// user.* is the committer; --author overrides the author. Git runs
+		// with a scrubbed environment, so GIT_AUTHOR_* etc. never apply here.
 		_, err := r.git.Run(ctx,
-			"-c", "user.name="+r.cfg.CommitName, "-c", "user.email="+r.cfg.CommitEmail,
-			"commit", "--quiet", "--no-verify", "-m", msg)
+			"-c", "user.name="+r.cfg.CommitterName, "-c", "user.email="+r.cfg.CommitterEmail,
+			"commit", "--quiet", "--no-verify",
+			"--author="+r.cfg.CommitName+" <"+r.cfg.CommitEmail+">", "-m", msg)
 		if err != nil {
 			return fmt.Errorf("commit failed: %w", err)
 		}
@@ -831,6 +861,42 @@ func commitMessage(task, persona, summary string, status protocol.Status, notes 
 		msg += "\n\n" + strings.Join(notes, "\n")
 	}
 	return msg
+}
+
+// coAuthorTrailers formats Co-authored-by trailers, with the blank line
+// that separates them from the message body.
+func coAuthorTrailers(coAuthors []string) string {
+	if len(coAuthors) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n")
+	for _, c := range coAuthors {
+		b.WriteString("\nCo-authored-by: " + c)
+	}
+	return b.String()
+}
+
+// identityRE matches "Name <email>".
+var identityRE = regexp.MustCompile(`^[^<>\r\n]*[^<>\s][^<>\r\n]* <[^<>\s]+>$`)
+
+// validIdentity rejects names and emails git would mangle or that could
+// inject extra lines into the commit message.
+func validIdentity(cfg Config) error {
+	for _, f := range []struct{ what, name, email string }{
+		{"author", cfg.CommitName, cfg.CommitEmail},
+		{"committer", cfg.CommitterName, cfg.CommitterEmail},
+	} {
+		if !identityRE.MatchString(strings.TrimSpace(f.name) + " <" + f.email + ">") {
+			return fmt.Errorf("invalid commit %s %q <%s>: want a name and an email without <, > or line breaks", f.what, f.name, f.email)
+		}
+	}
+	for _, c := range cfg.CoAuthors {
+		if !identityRE.MatchString(c) {
+			return fmt.Errorf("invalid co-author %q: want \"Name <email>\"", c)
+		}
+	}
+	return nil
 }
 
 var thinkRE = regexp.MustCompile(`(?s)<think>.*?</think>`)

@@ -265,4 +265,18 @@ type Checkpoint struct {
 	Usage      Usage         `json:"usage"`  // over the whole task so far
 	Rounds     int           `json:"rounds"` // plans proposed so far (1 + feedback rounds)
 	CreatedAt  time.Time     `json:"created_at"`
+	// Identity is the commit identity of the run, so a resume (possibly in
+	// a fresh sandbox) commits as the same author and committer. Absent in
+	// checkpoints from older versions.
+	Identity *CommitIdentity `json:"commit_identity,omitempty"`
+}
+
+// CommitIdentity is who zenith's commit is attributed to.
+type CommitIdentity struct {
+	AuthorName     string `json:"author_name"`
+	AuthorEmail    string `json:"author_email"`
+	CommitterName  string `json:"committer_name"`
+	CommitterEmail string `json:"committer_email"`
+	// CoAuthors are "Name <email>" values added as Co-authored-by trailers.
+	CoAuthors []string `json:"co_authors,omitempty"`
 }
