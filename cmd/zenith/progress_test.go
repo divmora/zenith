@@ -1,0 +1,45 @@
+package main
+
+import (
+	"bytes"
+	"testing"
+
+	"github.com/divmora/zenith/pkg/llm"
+)
+
+func TestProgressReasoningKeepsChunkSpaces(t *testing.T) {
+	tests := []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{"leading spaces", []string{"I need", " to find", " the path"}, "  (thinking) I need to find the path"},
+		{"trailing spaces", []string{"I need ", "to find ", "the path"}, "  (thinking) I need to find the path"},
+		{"newlines and runs across chunks", []string{"\n  First line.\n", "\n  Second", "  line.  "}, "  (thinking) First line. Second line."},
+		{"word split across chunks", []string{"slow", "est path"}, "  (thinking) slowest path"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			p := &progress{w: &buf}
+			for _, c := range tt.chunks {
+				p.delta(llm.Event{Type: llm.EventReasoning, Text: c})
+			}
+			if got := buf.String(); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestProgressReasoningResetsPerBlock(t *testing.T) {
+	var buf bytes.Buffer
+	p := &progress{w: &buf}
+	p.delta(llm.Event{Type: llm.EventReasoning, Text: "thinking "})
+	p.delta(llm.Event{Type: llm.EventText, Text: "answer\n"})
+	p.delta(llm.Event{Type: llm.EventReasoning, Text: " again"})
+	want := "  (thinking) thinking\nanswer\n  (thinking) again"
+	if got := buf.String(); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

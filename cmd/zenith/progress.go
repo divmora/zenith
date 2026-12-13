@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/divmora/zenith/pkg/llm"
 	"github.com/divmora/zenith/pkg/protocol"
@@ -20,6 +21,10 @@ type progress struct {
 	streamed   bool // text for the current step was already printed as deltas
 	midLine    bool
 	reasoning  bool
+	// Reasoning stream state: thinkWrote is set once a word was printed
+	// after "(thinking)", thinkSpace while whitespace is pending.
+	thinkWrote bool
+	thinkSpace bool
 }
 
 func (p *progress) printf(format string, a ...any) {
@@ -47,10 +52,32 @@ func (p *progress) delta(e llm.Event) {
 		if !p.reasoning {
 			p.printf("  (thinking) ")
 			p.reasoning = true
+			p.thinkWrote, p.thinkSpace = false, false
 		}
-		_, _ = io.WriteString(p.w, oneLine(e.Text))
+		_, _ = io.WriteString(p.w, p.reasoningLine(e.Text))
 		p.midLine = true
 	}
+}
+
+// reasoningLine flattens one streamed reasoning chunk onto the current line.
+// Unlike oneLine it keeps the spaces at chunk edges: a run of whitespace
+// (newlines included) becomes one space, even when the run spans chunks, and
+// whitespace before the first word is dropped.
+func (p *progress) reasoningLine(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			p.thinkSpace = true
+			continue
+		}
+		if p.thinkSpace && p.thinkWrote {
+			b.WriteByte(' ')
+		}
+		p.thinkSpace = false
+		p.thinkWrote = true
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func (p *progress) event(e protocol.Event) {
