@@ -12,9 +12,9 @@
 # the container (see SECURITY.md).
 
 ARG GO_VERSION=1.27
-ARG NODE_VERSION=24
+ARG NODE_VERSION=26
 
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS builder
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=0.0.0-dev
@@ -26,10 +26,10 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     go build -trimpath -ldflags "-s -w -X github.com/divmora/zenith/internal/version.Version=${VERSION}" \
     -o /out/zenith ./cmd/zenith
 
-FROM node:${NODE_VERSION}-bookworm-slim AS node
+FROM node:${NODE_VERSION}-trixie-slim AS node
 
 # The Go image already has git, curl, gcc, make and the Go toolchain.
-FROM golang:${GO_VERSION}-bookworm
+FROM golang:${GO_VERSION}-trixie
 ARG VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="zenith" \
       org.opencontainers.image.description="Autonomous coding agent: plans, edits, tests and commits on a branch, with any LLM provider" \
@@ -40,9 +40,11 @@ LABEL org.opencontainers.image.title="zenith" \
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+# Node 25+ no longer bundles Corepack, so install it from npm; projects that
+# pin a packageManager still get the version they ask for.
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
-    && ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack \
+    && npm install -g --no-fund --no-audit corepack@latest \
     && corepack enable --install-directory /usr/local/bin pnpm yarn \
     && apt-get update \
     && apt-get install -y --no-install-recommends \
