@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/divmora/zenith/compare/v0.3.0...v0.3.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **docker:** install Debian security fixes in the image ([#49](https://github.com/divmora/zenith/issues/49)) ([a87d102](https://github.com/divmora/zenith/commit/a87d102c4b7838a0da7c285644d4bdfea564dd19))
+
 ## [0.3.0](https://github.com/divmora/zenith/compare/v0.2.0...v0.3.0) (2026-12-13)
 
 
