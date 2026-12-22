@@ -42,11 +42,14 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 # Node 25+ no longer bundles Corepack, so install it from npm; projects that
 # pin a packageManager still get the version they ask for.
+# `apt-get upgrade` pulls in security fixes published after the base image was
+# built.
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && npm install -g --no-fund --no-audit corepack@latest \
     && corepack enable --install-directory /usr/local/bin pnpm yarn \
     && apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
         ca-certificates jq less python-is-python3 python3 python3-pip python3-pytest python3-venv ripgrep unzip \
     && rm -rf /var/lib/apt/lists/* \
