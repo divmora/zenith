@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -240,6 +241,68 @@ func TestCheckoutRestoredAndEmptyBranchDropped(t *testing.T) {
 	res, _ = Run(context.Background(), cfg)
 	if !warned(res, "mentions files that are not in the change or the repository: api/internal/strutil.go") || warned(res, "example.com") {
 		t.Errorf("warnings = %q", res.Warnings)
+	}
+}
+
+// Issue #42: files zenith was given (check scripts, the persona file) may be
+// named in the summary even though they are outside the repository.
+func TestSummaryMentionsGivenFiles(t *testing.T) {
+	const flagged = "mentions files that are not in the change or the repository"
+	outside := t.TempDir()
+	script := filepath.Join(outside, "checks", "verify.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, summary, want string
+		relative, worktree  bool
+	}{
+		{name: "last parts", summary: "Fixed it; checks/verify.sh passes."},
+		{name: "full path", summary: "Fixed it; " + script + " passes."},
+		{name: "relative", summary: "Fixed it; checks/verify.sh passes.", relative: true},
+		{name: "relative as given", summary: "Fixed it; ../checks/verify.sh passes.", relative: true},
+		{name: "worktree", summary: "Fixed it; checks/verify.sh passes.", worktree: true},
+		{name: "persona file", summary: "Followed team/personas/fixer.md."},
+		{name: "dot paths in the change", summary: "Changed ./svc/a.txt and .github/ci.yml."},
+		{name: "same name elsewhere", summary: "Ran checks/verify.sh and other/verify.sh.", want: flagged + ": other/verify.sh"},
+		{name: "longer path", summary: "Ran api/checks/verify.sh.", want: flagged + ": api/checks/verify.sh"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := repo(t)
+			model := llmtest.New(
+				llmtest.Call("1", "write_file", map[string]any{"path": "svc/a.txt", "content": "a\n"}),
+				llmtest.Call("2", "write_file", map[string]any{"path": ".github/ci.yml", "content": "a: 1\n"}),
+				finish(c.summary, true),
+			)
+			var events []protocol.Event
+			cfg := config(t, dir, model, &events)
+			cfg.Verify = []string{"sh " + script}
+			if c.relative {
+				rel, err := filepath.Rel(cfg.ToolEnv.WS.Root, script)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Verify = []string{rel}
+			}
+			if c.worktree {
+				cfg.Worktree = true
+				cfg.WorktreeDir = filepath.Join(t.TempDir(), "wt")
+			}
+			cfg.PersonaFile = "/etc/team/personas/fixer.md"
+			res, err := Run(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Status != protocol.StatusDone || res.CommitSHA == "" {
+				t.Fatalf("result = %+v", res)
+			}
+			if c.want == "" && warned(res, flagged) || c.want != "" && !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.HasSuffix(w, c.want) }) {
+				t.Errorf("warnings = %q, want %q", res.Warnings, c.want)
+			}
+		})
 	}
 }
 
