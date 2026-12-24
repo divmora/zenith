@@ -37,6 +37,8 @@ docs/               design and plan
   already emitted an event is never retried or failed over.
 - Every provider change gets an `httptest` test, in both modes. `TestLive` (opt-in via
   `ZENITH_LIVE_MODELS`) checks real providers.
+- `context.go` is the table of context windows. A value that is too high fails runs, one that is too low only
+  compacts sooner: list the largest *prompt* the provider takes, and leave a model out when unsure.
 - Known limits: Bedrock has no "none" tool choice (stays auto); OpenAI-compatible reasoning is
   captured but not sent back.
 

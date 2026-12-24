@@ -159,6 +159,9 @@ type Usage struct {
 	// one did (fallbacks, or a resume with another model). Checkpoints
 	// always carry it.
 	Models []ModelUsage `json:"models,omitempty"`
+	// Compactions counts how often the conversation was shortened in each
+	// phase, over the whole task.
+	Compactions map[Phase]int `json:"compactions,omitempty"`
 }
 
 // Total is input plus output tokens.
@@ -194,7 +197,20 @@ type TaskInfo struct {
 	Branch   string `json:"branch,omitempty"`
 	Worktree string `json:"worktree,omitempty"` // set when the run works in its own git worktree
 	Persona  string `json:"persona,omitempty"`
+	// ContextTokens is the context window the run works with, and
+	// ContextSource where it came from.
+	ContextTokens int           `json:"context_tokens,omitempty"`
+	ContextSource ContextSource `json:"context_source,omitempty"`
 }
+
+// ContextSource says where a run's context window came from.
+type ContextSource string
+
+const (
+	ContextFlag     ContextSource = "flag"     // --context-tokens
+	ContextTable    ContextSource = "table"    // zenith knows the model
+	ContextFallback ContextSource = "fallback" // the default for unknown models
+)
 
 // Commit describes the commit the harness made.
 type Commit struct {
@@ -206,13 +222,14 @@ type Commit struct {
 
 // Limits are the budgets a run was given.
 type Limits struct {
-	MaxSteps       int     `json:"max_steps"`
-	MaxTokens      int     `json:"max_tokens"`
-	MaxCost        float64 `json:"max_cost,omitempty"` // in Usage.Currency; 0 = no limit
-	TimeoutS       int64   `json:"timeout_s"`
-	MaxFixAttempts int     `json:"max_fix_attempts,omitempty"`
-	MaxFixSteps    int     `json:"max_fix_steps,omitempty"` // model calls per fix round
-	ContextTokens  int     `json:"context_tokens,omitempty"`
+	MaxSteps       int           `json:"max_steps"`
+	MaxTokens      int           `json:"max_tokens"`
+	MaxCost        float64       `json:"max_cost,omitempty"` // in Usage.Currency; 0 = no limit
+	TimeoutS       int64         `json:"timeout_s"`
+	MaxFixAttempts int           `json:"max_fix_attempts,omitempty"`
+	MaxFixSteps    int           `json:"max_fix_steps,omitempty"` // model calls per fix round
+	ContextTokens  int           `json:"context_tokens,omitempty"`
+	ContextSource  ContextSource `json:"context_source,omitempty"`
 }
 
 // Result is the outcome of a run. It is written to the result file and sent
@@ -252,7 +269,7 @@ type Result struct {
 	// SecretFindings are added lines in the commit that look like
 	// credentials. publish refuses to push them without --allow-secrets.
 	SecretFindings []SecretFinding `json:"secret_findings,omitempty"`
-	Compactions    int             `json:"compactions,omitempty"` // times the conversation was shortened
+	Compactions    int             `json:"compactions,omitempty"` // times the conversation was shortened in this invocation (usage.compactions has the whole task, by phase)
 	Steps          int             `json:"steps"`                 // model calls in this invocation only (usage.model_calls counts the whole task)
 	Usage          Usage           `json:"usage"`                 // tokens over the whole task, including earlier invocations
 	Limits         Limits          `json:"limits"`

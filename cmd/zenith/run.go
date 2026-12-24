@@ -104,7 +104,7 @@ func commonFlags(fs *flag.FlagSet, f *runFlags) {
 	fs.BoolVar(&f.noRedact, "no-redact", false, "keep secret values in events and the result (by default they are replaced with [REDACTED])")
 	fs.StringVar(&f.eventsLevel, "events-level", "full", "what --events records: full, or summary (no tool or check output)")
 	fs.DurationVar(&f.checkTimeout, "check-timeout", 10*time.Minute, "timeout for each check command")
-	fs.IntVar(&f.contextTokens, "context-tokens", 128_000, "the model's context window; the conversation is compacted before 75% of it")
+	fs.IntVar(&f.contextTokens, "context-tokens", 0, "the model's context window; the conversation is compacted before 75% of it (0 = the model's own where zenith knows it, else 128000)")
 	fs.BoolVar(&f.quiet, "quiet", false, "no progress on stderr")
 	fs.BoolVar(&f.noStream, "no-stream", false, "use non-streaming model calls")
 	fs.BoolVar(&f.verbose, "verbose", false, "debug logging on stderr")

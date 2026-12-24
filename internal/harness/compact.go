@@ -54,24 +54,30 @@ func chars(msgs []llm.Message) int {
 }
 
 // maybeCompact shortens the conversation when the next call would use more
-// than 75% of the context window. First it cuts old tool outputs (cheap, no
+// than compactLimit, at most 75% of the context window. First it cuts old tool outputs (cheap, no
 // model call); if that is not enough, it replaces the middle of the
 // conversation with a model-written summary. The first message (the task)
 // and the latest messages are always kept, and roles keep alternating.
 func (r *runner) maybeCompact(ctx context.Context, req *llm.Request) {
-	limit := r.cfg.ContextTokens * 3 / 4
 	if r.checkNoCache() {
 		// Every call pays for the whole history (issue #18): cut old tool
 		// outputs on every call, and summarise at half the window.
-		limit = r.cfg.ContextTokens / 2
 		if n := elideOldOutputs(req.Messages, len(req.Messages)-keepRecent); n > 0 {
 			r.lastInput = 0
 			r.compacted(fmt.Sprintf("removed the bulk of %d old tool outputs (no prompt caching)", n))
 		}
 	}
+	limit := r.compactLimit()
 	if r.estimate(req) < limit {
 		return
 	}
+	before := r.result.Compactions
+	defer func() {
+		if r.result.Compactions > before {
+			r.contextCompactions++
+			r.budgetCompaction = r.budgetCompaction || limit < r.cfg.ContextTokens*3/4
+		}
+	}()
 	if n := elideOldOutputs(req.Messages, len(req.Messages)-keepRecent); n > 0 {
 		r.lastInput = 0 // the provider's count no longer applies
 		r.compacted(fmt.Sprintf("removed the bulk of %d old tool outputs", n))
@@ -109,6 +115,10 @@ func (r *runner) checkNoCache() bool {
 
 func (r *runner) compacted(how string) {
 	r.result.Compactions++
+	if r.usage.Compactions == nil {
+		r.usage.Compactions = map[protocol.Phase]int{}
+	}
+	r.usage.Compactions[r.phase]++
 	r.emit(protocol.Event{Type: protocol.EventCompacted, Text: how})
 }
 

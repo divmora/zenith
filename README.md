@@ -76,7 +76,14 @@ rules require a pattern such as `^(feature|fix|ai)/`, set `--branch-prefix ai/` 
 checkpoint and left out of default worktree names. On `resume`, `--branch` replaces the checkpoint's branch, and
 a different `--branch-prefix` moves a generated branch under the new prefix, keeping its suffix.
 
-Long runs are compacted to fit `--context-tokens`; when the provider doesn't cache prompts, old tool output is
+Long runs are compacted before the conversation passes 75% of the model's context window. zenith knows the window
+of common models (the smallest counts when there are fallbacks) and assumes 128,000 tokens for the rest, including
+everything on `ollama` and `openai-compatible`; `--context-tokens` overrides it. The progress header and
+`task_started` say which window is in use and why (`context_source`: `flag`, `table` or `fallback`). Because every
+call counts its whole prompt towards `--max-tokens`, a known large window is only filled while that budget allows it;
+`--context-tokens` turns this off. Some providers charge more for very long prompts: set a lower value to stay below
+that. `usage.compactions` counts compactions by phase, and a run that needed them in more than one of five model
+calls ends with a warning that says what to change. When the provider doesn't cache prompts, old tool output is
 trimmed sooner. Without `--worktree`, your checkout is switched back to its branch at the end; the work stays on
 the run's branch, and a branch that got no commit is deleted.
 

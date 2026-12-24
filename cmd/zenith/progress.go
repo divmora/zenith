@@ -97,7 +97,8 @@ func (p *progress) event(e protocol.Event) {
 		if e.Task.Worktree != "" {
 			p.printf("  worktree  %s\n", e.Task.Worktree)
 		}
-		p.printf("  base      %s\n  branch    %s\n  model     %s\n\n", short(e.Task.BaseSHA), branch, e.Task.Model)
+		p.printf("  base      %s\n  branch    %s\n  model     %s\n", short(e.Task.BaseSHA), branch, e.Task.Model)
+		p.printf("  context   %d tokens (%s)\n\n", e.Task.ContextTokens, contextSource(e.Task.ContextSource))
 	case protocol.EventModelCallStart:
 		p.streamed, p.reasoning = false, false
 	case protocol.EventAssistantText:
@@ -174,6 +175,18 @@ func (p *progress) event(e protocol.Event) {
 		if r.Status == protocol.StatusAwaitingApproval {
 			p.printf("\nCheckpoint saved to %s. Next:\n  zenith resume --checkpoint %s --approve\n  zenith resume --checkpoint %s --feedback \"...\"\n", r.Checkpoint, r.Checkpoint, r.Checkpoint)
 		}
+	}
+}
+
+// contextSource says where the context window came from.
+func contextSource(s protocol.ContextSource) string {
+	switch s {
+	case protocol.ContextFlag:
+		return "from --context-tokens"
+	case protocol.ContextTable:
+		return "known for this model"
+	default:
+		return "default for unknown models; set --context-tokens if it has more"
 	}
 }
 
