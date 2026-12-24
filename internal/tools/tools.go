@@ -158,6 +158,7 @@ func FinishTool() Tool {
 				"commit_subject": str(fmt.Sprintf("One-line subject for the commit (at most %d characters) that says what the change does, "+
 					"following the repository's conventions (e.g. Conventional Commits such as \"fix: ...\" or \"perf(api): ...\" "+
 					"when its history or AGENTS.md uses them).", MaxCommitSubject)),
+				"branch_slug": str(branchSlugDesc),
 			}, "summary", "success"),
 		},
 		ReadOnly: true,
@@ -185,7 +186,16 @@ type FinishInput struct {
 	Success bool   `json:"success"`
 	// CommitSubject is the agent's subject line for zenith's commit.
 	CommitSubject string `json:"commit_subject,omitempty"`
+	// BranchSlug is the agent's short name for the change, for the
+	// generated branch name. The harness normalises it.
+	BranchSlug string `json:"branch_slug,omitempty"`
 }
+
+// MaxBranchSlug is the longest slug in a generated branch name.
+const MaxBranchSlug = 40
+
+var branchSlugDesc = fmt.Sprintf("Short name for the change, used in the branch name: a few lowercase words joined by hyphens "+
+	"([a-z0-9-], at most %d characters) that say what changes, e.g. \"confine-jira-attachments\". No prefix such as \"fix/\".", MaxBranchSlug)
 
 // MaxCommitSubject is the longest commit subject the agent may give.
 const MaxCommitSubject = 72
@@ -222,7 +232,8 @@ func ProposePlanTool() Tool {
 				"The plan should list the files you will change or add and what changes, how you will verify it (which tests or commands), " +
 				"and any assumptions or open questions. Nothing is changed until the plan is approved.",
 			InputSchema: schema(map[string]any{
-				"plan": str("The plan in Markdown."),
+				"plan":        str("The plan in Markdown."),
+				"branch_slug": str(branchSlugDesc),
 			}, "plan"),
 		},
 		ReadOnly: true,
@@ -242,6 +253,8 @@ func ProposePlanTool() Tool {
 // PlanInput is the propose_plan tool's input.
 type PlanInput struct {
 	Plan string `json:"plan"`
+	// BranchSlug is as in FinishInput.
+	BranchSlug string `json:"branch_slug,omitempty"`
 }
 
 // Planning returns the tools for the planning phase: read-only exploration
