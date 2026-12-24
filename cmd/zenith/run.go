@@ -91,7 +91,7 @@ func commonFlags(fs *flag.FlagSet, f *runFlags) {
 	fs.StringVar(&f.priceCurrency, "price-currency", "", "currency of --price and --max-cost, reported with the cost (env ZENITH_PRICE_CURRENCY; on resume, the checkpoint's; default USD)")
 	fs.StringVar(&f.events, "events", "", "write JSON events to this file (- for stdout)")
 	fs.StringVar(&f.result, "result", "", "write the result JSON to this file instead of stdout")
-	fs.StringVar(&f.branch, "branch", "", "branch to create (default <branch-prefix><task-slug>-<random>; on resume, overrides the checkpoint's branch)")
+	fs.StringVar(&f.branch, "branch", "", "branch to create (default <branch-prefix><slug>-<random>, the slug saying what the change does; on resume, overrides the checkpoint's branch)")
 	fs.StringVar(&f.branchPrefix, "branch-prefix", "", "prefix of generated branch names, e.g. ai/ (env ZENITH_BRANCH_PREFIX; on resume, the checkpoint's; default zenith/)")
 	fs.BoolVar(&f.allowDirty, "allow-dirty", false, "start even if the work tree has uncommitted changes (they are committed with the result)")
 	fs.BoolVar(&f.worktree, "worktree", false, "work in a new git worktree; your checkout (branch, uncommitted changes) is not touched")

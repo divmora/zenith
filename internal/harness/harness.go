@@ -57,7 +57,8 @@ type Config struct {
 	// Currency of Prices and MaxCost; "" = the checkpoint's, else USD.
 	Currency string
 	Timeout  time.Duration // this invocation; 0 = 1 hour
-	// Branch to create for the work; "" = BranchPrefix + <slug>-<random>.
+	// Branch to create for the work; "" = BranchPrefix + <slug>-<random>,
+	// where the slug comes from the agent's plan or finish, else the task.
 	// When resuming, "" means the checkpoint's branch.
 	Branch string
 	// BranchPrefix starts generated branch names (and default worktree
@@ -168,6 +169,8 @@ type runner struct {
 	result       protocol.Result
 	// commitSubject is the subject the agent gave finish, if any.
 	commitSubject string
+	// branchSlug is the name the agent gave finish for the branch.
+	branchSlug string
 
 	checks    []string         // verification commands (execute phase)
 	baseline  []protocol.Check // the checks before any change
@@ -536,34 +539,6 @@ func (r *runner) removeWorktree() {
 	r.worktree = ""
 }
 
-// DefaultBranchPrefix starts generated branch names unless another prefix
-// is configured.
-const DefaultBranchPrefix = "zenith/"
-
-// pickBranch chooses the branch for the run and the prefix it was generated
-// with ("" when it was given). First wins: cfg.Branch, the checkpoint's
-// branch (moved under cfg.BranchPrefix when that differs from the prefix it
-// was generated with), a new <prefix><slug>-<random> name.
-func pickBranch(cfg Config, cp *protocol.Checkpoint) (branch, prefix string) {
-	want := strings.TrimSpace(cfg.BranchPrefix)
-	switch {
-	case strings.TrimSpace(cfg.Branch) != "":
-		return strings.TrimSpace(cfg.Branch), ""
-	case cp != nil && cp.Branch != "":
-		if cp.BranchPrefix == "" || !strings.HasPrefix(cp.Branch, cp.BranchPrefix) {
-			return cp.Branch, ""
-		}
-		if want == "" || want == cp.BranchPrefix {
-			return cp.Branch, cp.BranchPrefix
-		}
-		return want + strings.TrimPrefix(cp.Branch, cp.BranchPrefix), want
-	}
-	if want == "" {
-		want = DefaultBranchPrefix
-	}
-	return want + slug(cfg.Task) + "-" + randHex(3), want
-}
-
 // DefaultWorktreeDir is where worktrees go when no directory is given:
 // the user cache directory, never inside the repository. The branch's
 // prefix (DefaultBranchPrefix when "") is left out of the name.
@@ -660,7 +635,7 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 				// The model keeps answering in prose: take its last
 				// answer as the summary (or plan) rather than loop forever.
 				if r.phase == protocol.PhasePlan {
-					return r.planned(text)
+					return r.planned(text, "")
 				}
 				r.result.Summary = text
 				if report, again := r.verifyFinished(ctx, parent); again {
@@ -683,13 +658,16 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 		if r.phase == protocol.PhasePlan {
 			var in tools.PlanInput
 			_ = json.Unmarshal(end, &in)
-			return r.planned(in.Plan)
+			return r.planned(in.Plan, in.BranchSlug)
 		}
 		var in tools.FinishInput
 		_ = json.Unmarshal(end, &in)
 		r.result.Summary = cleanText(in.Summary)
 		if subj := strings.TrimSpace(in.CommitSubject); subj != "" {
 			r.commitSubject = subj // a later finish without one keeps it
+		}
+		if in.BranchSlug != "" {
+			r.branchSlug = in.BranchSlug
 		}
 		if !in.Success {
 			r.result.Status = protocol.StatusFailed
@@ -713,8 +691,13 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 	}
 }
 
-func (r *runner) planned(plan string) outcome {
+// planned ends the plan phase. The branch the checkpoint records is named
+// after the plan rather than the task when the agent gave it a name.
+func (r *runner) planned(plan, branchSlug string) outcome {
 	plan = cleanText(plan)
+	if s := r.firstSlug(branchSlug, planTitle(plan)); s != "" {
+		r.branch = r.renamedBranch(s)
+	}
 	r.rounds++
 	r.result.Status = protocol.StatusAwaitingApproval
 	r.result.Plan = plan
@@ -859,6 +842,7 @@ func (r *runner) stopCtx(parent context.Context) {
 // commit stages everything and commits it on the run's branch. The model
 // may also have committed on its own; files are reported against the base.
 func (r *runner) commit(ctx context.Context) error {
+	r.renameBranch(ctx)
 	if _, err := r.git.Run(ctx, append([]string{"add", "--all", "--", "."}, artefactExcludes...)...); err != nil {
 		return fmt.Errorf("commit failed: %w", err)
 	}
@@ -1033,20 +1017,6 @@ func cleanText(s string) string {
 	s = strings.ReplaceAll(s, "<think>", "")
 	s = strings.ReplaceAll(s, "</think>", "")
 	return strings.TrimSpace(s)
-}
-
-var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
-
-func slug(task string) string {
-	s := nonSlug.ReplaceAllString(strings.ToLower(task), "-")
-	s = strings.Trim(s, "-")
-	if len(s) > 40 {
-		s = strings.TrimRight(s[:40], "-")
-	}
-	if s == "" {
-		s = "task"
-	}
-	return s
 }
 
 func randHex(n int) string {

@@ -66,7 +66,11 @@ subject, and `--commit-prefix ""` drops it from the task fallback too. Unfinishe
 `Generated-by: zenith` and `Zenith-Persona:` trailers record that an agent wrote the change. The prefix is saved
 in the checkpoint.
 
-Branches are named `zenith/<task-slug>-<random>` unless `--branch` gives the whole name. For a remote whose push
+Branches are named `zenith/<slug>-<random>` unless `--branch` gives the whole name. The slug (at most 40
+characters) says what the change does: the agent's `branch_slug` from its plan or `finish`, else the plan's title
+or the commit subject, else the task. A branch starts out named after the task and is renamed just before the
+commit, so read the final name from the result or the `committed` event, not `task_started`; a default worktree
+directory keeps its first name. A name that came from an approved plan is not changed again. For a remote whose push
 rules require a pattern such as `^(feature|fix|ai)/`, set `--branch-prefix ai/` (or `ZENITH_BRANCH_PREFIX`) to get
 `ai/fix-pagination-3f9a2c`; the prefix is used as given, so add the `/` yourself. The prefix is saved in the
 checkpoint and left out of default worktree names. On `resume`, `--branch` replaces the checkpoint's branch, and

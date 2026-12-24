@@ -80,7 +80,7 @@ Phases: `plan` (read-only) → [`awaiting_approval`] → `execute` → `verify` 
 - **Context compaction**: when near the window, summarise old turns and truncate large tool outputs
   (full output stays in the event log).
 - **Budgets** are checked before every model call; on hitting one, the harness checkpoints and exits `20`.
-- **Commits**: one branch `zenith/<slug>` (prefix configurable with `--branch-prefix`); commits made by the harness, not the model, with the subject the model gives `finish` (task-derived fallback; `--commit-prefix`).
+- **Commits**: one branch `zenith/<slug>` (slug from the agent's plan or `finish`, else the task; prefix configurable with `--branch-prefix`); commits made by the harness, not the model, with the subject the model gives `finish` (task-derived fallback; `--commit-prefix`).
 - **Repo memory**: optional `.zenith/notes.md` read at the start (like Jules' `.jules/*.md`).
 
 ## 6. Security model
