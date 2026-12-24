@@ -191,9 +191,9 @@ type TaskInfo struct {
 	BaseSHA   string `json:"base_sha,omitempty"`
 	// Branch may be renamed before the commit; Commit and Result have the
 	// final name.
-	Branch    string `json:"branch,omitempty"`
-	Worktree  string `json:"worktree,omitempty"` // set when the run works in its own git worktree
-	Persona   string `json:"persona,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Worktree string `json:"worktree,omitempty"` // set when the run works in its own git worktree
+	Persona  string `json:"persona,omitempty"`
 }
 
 // Commit describes the commit the harness made.
