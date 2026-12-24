@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/divmora/zenith/internal/secrets"
@@ -116,25 +118,67 @@ var (
 )
 
 // unknownPaths returns file paths named in text that are neither changed
-// files nor files in the commit (issue #19).
+// files nor files in the commit (issue #19), leaving out files zenith itself
+// was given, such as a check script outside the repository (issue #42).
 func (r *runner) unknownPaths(ctx context.Context, text string) []string {
 	changed := map[string]bool{}
 	for _, f := range r.result.Files {
 		changed[f] = true
 	}
+	given := r.givenPaths()
 	seen := map[string]bool{}
 	var out []string
 	for _, p := range pathRE.FindAllString(urlRE.ReplaceAllString(text, " "), -1) {
-		p = strings.TrimPrefix(strings.Trim(p, "."), "./")
+		p = trimDots(p)
 		if seen[p] || changed[p] {
 			continue
 		}
 		seen[p] = true
+		if slices.ContainsFunc(given, func(g string) bool { return strings.HasSuffix(g, "/"+p) }) {
+			continue
+		}
 		if _, err := r.git.Run(ctx, "cat-file", "-e", r.result.CommitSHA+":"+p); err != nil {
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+// givenPaths returns the absolute paths of the files named in the check
+// commands, plus the persona file. The agent may name them in full or by
+// their last parts.
+func (r *runner) givenPaths() []string {
+	var out []string
+	for _, cmd := range r.checks {
+		for _, m := range pathRE.FindAllStringIndex(cmd, -1) {
+			p := cmd[m[0]:m[1]]
+			if m[0] > 0 && cmd[m[0]-1] == '/' {
+				p = "/" + p
+			} else {
+				p = filepath.Join(r.cfg.ToolEnv.WS.Root, p)
+			}
+			out = append(out, filepath.ToSlash(filepath.Clean(p)))
+		}
+	}
+	if r.cfg.PersonaFile != "" {
+		out = append(out, filepath.ToSlash(r.cfg.PersonaFile))
+	}
+	return out
+}
+
+// trimDots removes leading ./ and ../ parts, but keeps the dot of names
+// like .github.
+func trimDots(p string) string {
+	for {
+		switch {
+		case strings.HasPrefix(p, "./"):
+			p = p[2:]
+		case strings.HasPrefix(p, "../"):
+			p = p[3:]
+		default:
+			return p
+		}
+	}
 }
 
 // restoreCheckout leaves the user's checkout as it was before the run

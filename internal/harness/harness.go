@@ -40,7 +40,10 @@ type Config struct {
 	// Persona is the specialist role, if any (ignored when resuming: the
 	// checkpoint has it).
 	Persona *protocol.Persona
-	Model   llm.Client
+	// PersonaFile is the absolute path Persona was read from, if any, so
+	// a summary that mentions it isn't flagged.
+	PersonaFile string
+	Model       llm.Client
 	// ModelSpec is the provider:model spec saved in checkpoints.
 	ModelSpec string
 	Tools     *tools.Set // execute phase; nil = tools.Default()

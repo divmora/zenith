@@ -194,6 +194,9 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return f.fail(stderr, "%v", err)
 		}
+		if abs, err := filepath.Abs(f.personaFile); err == nil {
+			f.personaFile = abs
+		}
 		p = &got
 	}
 	if p != nil && f.task == "" && f.taskFile == "" {
@@ -366,6 +369,7 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 		CommitPrefix:   commitPrefix(f, os.LookupEnv),
 		Task:           task,
 		Persona:        f.personaInfo,
+		PersonaFile:    f.personaFile,
 		Model:          model,
 		ModelSpec:      f.model,
 		PlanFirst:      f.approvePlan,
