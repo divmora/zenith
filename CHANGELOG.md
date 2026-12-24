@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/divmora/zenith/compare/v0.3.1...v0.4.0) (2026-12-24)
+
+
+### Features
+
+* default the context window to the model's own ([#55](https://github.com/divmora/zenith/issues/55)) ([8cb2f7a](https://github.com/divmora/zenith/commit/8cb2f7aaf6429a70131f59868aca33c5e78ecd77)), refs [#43](https://github.com/divmora/zenith/issues/43)
+* **harness:** name branches after the change, not the task ([#52](https://github.com/divmora/zenith/issues/52)) ([864015d](https://github.com/divmora/zenith/commit/864015d46098f6dd2a296e49f905bc19098529f0))
+
+
+### Bug Fixes
+
+* **harness:** don't flag files zenith was given in the summary ([#54](https://github.com/divmora/zenith/issues/54)) ([bf1c3ff](https://github.com/divmora/zenith/commit/bf1c3ffdac2e89453f73268138f18b53f1e6661e)), refs [#42](https://github.com/divmora/zenith/issues/42)
+
 ## [0.3.1](https://github.com/divmora/zenith/compare/v0.3.0...v0.3.1) (2026-12-22)
 
 
