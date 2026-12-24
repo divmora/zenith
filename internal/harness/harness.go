@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -105,7 +106,8 @@ type Config struct {
 	// CheckTimeout bounds each check command; 0 = 10 minutes.
 	CheckTimeout time.Duration
 	// ContextTokens is the model's context window; the conversation is
-	// compacted before it would pass 75% of it. 0 = 128,000.
+	// compacted before it would pass 75% of it. 0 = the smallest window of
+	// the models (llm.ContextWindow), counting unknown ones as 128,000.
 	ContextTokens int
 
 	// Worktree runs the task in a new git worktree instead of the
@@ -149,10 +151,9 @@ const (
 	defaultTimeout = time.Hour
 	maxNudges      = 2
 
-	defaultFixAttempts   = 3
-	defaultFixSteps      = 15
-	defaultCheckTimeout  = 10 * time.Minute
-	defaultContextTokens = 128_000
+	defaultFixAttempts  = 3
+	defaultFixSteps     = 15
+	defaultCheckTimeout = 10 * time.Minute
 )
 
 type runner struct {
@@ -186,6 +187,12 @@ type runner struct {
 	redact  *secrets.Redactor // nil when redaction is off
 	touched map[string]bool   // files the agent wrote with its file tools
 	noCache bool              // the provider reports no prompt caching
+
+	contextSource      protocol.ContextSource // where cfg.ContextTokens came from
+	modelContext       int                    // the default window for the models
+	knownContext       bool                   // every model is in the table
+	contextCompactions int                    // model calls that needed a compaction to fit
+	budgetCompaction   bool                   // some of them because of MaxTokens, not the window
 
 	lastInput    int // prompt tokens of the last model call
 	lastMsgCount int // messages in that call
@@ -230,9 +237,6 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 	if cfg.CheckTimeout <= 0 {
 		cfg.CheckTimeout = defaultCheckTimeout
 	}
-	if cfg.ContextTokens <= 0 {
-		cfg.ContextTokens = defaultContextTokens
-	}
 	if cp := cfg.Resume; cp != nil {
 		cfg.Task = cp.Task
 		cfg.Persona = cp.Persona
@@ -259,6 +263,7 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 		r.redact = secrets.NewRedactor()
 	}
 	r.git = r.repo
+	r.setupContext()
 	r.result = protocol.Result{
 		V:         protocol.Version,
 		Task:      cfg.Task,
@@ -266,7 +271,7 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 		Model:     cfg.Model.Name(),
 		StartedAt: time.Now().UTC(),
 		Limits: protocol.Limits{MaxSteps: cfg.MaxSteps, MaxTokens: cfg.MaxTokens, MaxCost: max(cfg.MaxCost, 0), TimeoutS: int64(cfg.Timeout / time.Second),
-			MaxFixAttempts: cfg.MaxFixAttempts, MaxFixSteps: max(cfg.MaxFixSteps, 0), ContextTokens: cfg.ContextTokens},
+			MaxFixAttempts: cfg.MaxFixAttempts, MaxFixSteps: max(cfg.MaxFixSteps, 0), ContextTokens: r.cfg.ContextTokens, ContextSource: r.contextSource},
 	}
 	req, warnings, err := r.setup(ctx)
 	if err != nil {
@@ -275,7 +280,7 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 	}
 	r.emit(protocol.Event{Type: protocol.EventTaskStarted, Model: r.result.Model, Task: &protocol.TaskInfo{
 		Task: cfg.Task, Workspace: cfg.ToolEnv.WS.Root, Model: r.result.Model, BaseSHA: r.result.BaseSHA, Branch: r.result.Branch,
-		Worktree: r.worktree, Persona: r.result.Persona,
+		Worktree: r.worktree, Persona: r.result.Persona, ContextTokens: r.cfg.ContextTokens, ContextSource: r.contextSource,
 	}})
 	for _, w := range warnings {
 		r.emit(protocol.Event{Type: protocol.EventWarning, Text: w})
@@ -342,6 +347,7 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 	if r.phase == protocol.PhasePlan {
 		r.removeWorktree() // planning changed nothing; keep no checkout around
 	}
+	r.warnCompactions()
 	r.redactResult()
 	r.result.Usage = r.usageSnapshot(false)
 	r.result.FinishedAt = time.Now().UTC()
@@ -444,6 +450,7 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 	if cp != nil {
 		r.usage = cp.Usage
 		r.usage.Cost, r.usage.Currency, r.usage.Models = nil, "", nil
+		r.usage.Compactions = maps.Clone(cp.Usage.Compactions)
 		r.rounds = cp.Rounds
 		r.result.Plan = cp.Plan
 		req.Messages = append([]llm.Message(nil), cp.Messages...)

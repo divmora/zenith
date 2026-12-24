@@ -2,6 +2,7 @@ package harness
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"strconv"
 	"strings"
@@ -181,6 +182,7 @@ func formatCost(c float64) string {
 func (r *runner) usageSnapshot(byModel bool) protocol.Usage {
 	u := r.usage
 	u.Cost, u.Currency, u.Models = nil, "", nil
+	u.Compactions = maps.Clone(u.Compactions)
 	if c, ok := r.cost(); ok {
 		c = roundCost(c)
 		u.Cost, u.Currency = &c, r.currency
