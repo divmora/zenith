@@ -33,6 +33,9 @@ docs/               design and plan
   call the handler with deltas. Both paths return the same complete `Response`.
 - The assistant `Message` goes back into the history unchanged. `Reasoning` is replayed only to the
   provider that produced it (Anthropic/Bedrock verify signatures; Gemini needs thought signatures).
+- Claude's signed reasoning is only valid while the system prompt, tools and all earlier messages stay
+  the same. Anything that changes them mid-conversation (resume, compaction) must call `llm.DropBoundReasoning`
+  on the messages after the change. `signingModel` in the harness tests rejects stale signatures like Claude does.
 - Retries live in `WithRetry`, never in providers (Bedrock SDK retries are off). A stream that
   already emitted an event is never retried or failed over.
 - Every provider change gets an `httptest` test, in both modes. `TestLive` (opt-in via

@@ -44,7 +44,9 @@ type Message struct {
 // Reasoning is model thinking returned with a reply. Providers that verify
 // it (Anthropic, Bedrock) need it sent back unchanged with the turn it came
 // from, so keep it in the history. It is only sent back to the provider that
-// produced it.
+// produced it. After changing the system prompt, the tools or earlier
+// messages, call DropBoundReasoning: Claude rejects reasoning whose
+// conversation changed.
 type Reasoning struct {
 	Provider  string `json:"provider"`
 	Text      string `json:"text,omitempty"`
