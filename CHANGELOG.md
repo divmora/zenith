@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.1](https://github.com/divmora/zenith/compare/v0.4.0...v0.4.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **harness:** drop outdated signed reasoning on resume and compaction ([#58](https://github.com/divmora/zenith/issues/58)) ([52f1c09](https://github.com/divmora/zenith/commit/52f1c0976084fe42cd3474691b0766285fb2c121)), refs [#56](https://github.com/divmora/zenith/issues/56)
+* **harness:** keep the first changed file's path whole in the stopped summary ([#60](https://github.com/divmora/zenith/issues/60)) ([9fd4d14](https://github.com/divmora/zenith/commit/9fd4d14977a0721054e13ad66caa4a886a9b82c2)), refs [#57](https://github.com/divmora/zenith/issues/57)
+
 ## [0.4.0](https://github.com/divmora/zenith/compare/v0.3.1...v0.4.0) (2026-12-24)
 
 
