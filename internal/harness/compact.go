@@ -122,9 +122,10 @@ func (r *runner) compacted(how string) {
 	r.emit(protocol.Event{Type: protocol.EventCompacted, Text: how})
 }
 
-// elideOldOutputs cuts long tool results in messages before index end.
+// elideOldOutputs cuts long tool results in messages before index end, and
+// drops the signed reasoning after the first cut, which is no longer valid.
 func elideOldOutputs(msgs []llm.Message, end int) int {
-	n := 0
+	n, first := 0, 0
 	for i := 0; i < end && i < len(msgs); i++ {
 		for j := range msgs[i].ToolResults {
 			tr := &msgs[i].ToolResults[j]
@@ -134,9 +135,15 @@ func elideOldOutputs(msgs []llm.Message, end int) int {
 					cut--
 				}
 				tr.Content = tr.Content[:cut] + elidedNote
+				if n == 0 {
+					first = i
+				}
 				n++
 			}
 		}
+	}
+	if n > 0 {
+		llm.DropBoundReasoning(msgs[first+1:])
 	}
 	return n
 }
@@ -176,6 +183,7 @@ func (r *runner) summarize(ctx context.Context, req *llm.Request) error {
 	}
 	head.Text += "\n\n<progress_so_far>\nEarlier steps of this run were summarised to save context:\n" + summary + "\n</progress_so_far>"
 	req.Messages = append([]llm.Message{head}, msgs[k:]...)
+	llm.DropBoundReasoning(req.Messages) // signed for the full history
 	r.lastInput = 0
 	r.compacted(fmt.Sprintf("summarized %d earlier messages", k-1))
 	return nil

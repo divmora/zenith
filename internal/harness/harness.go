@@ -454,6 +454,10 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 		r.rounds = cp.Rounds
 		r.result.Plan = cp.Plan
 		req.Messages = append([]llm.Message(nil), cp.Messages...)
+		// Execution has other tools than planning, and a new sandbox can
+		// change the system prompt, so signed reasoning from before the
+		// checkpoint would be rejected (issue #56).
+		llm.DropBoundReasoning(req.Messages)
 	}
 	switch {
 	case cp == nil && !planning:
