@@ -76,13 +76,7 @@ func (r *runner) stoppedSummary(ctx context.Context) string {
 		s += ": " + r.result.Error
 	}
 	s += "."
-	if out, err := r.git.Run(ctx, "status", "--porcelain", "--untracked-files=all"); err == nil && out != "" {
-		var files []string
-		for _, l := range strings.Split(out, "\n") {
-			if len(l) > 3 {
-				files = append(files, strings.TrimSpace(l[3:]))
-			}
-		}
+	if files, err := r.git.ChangedFiles(ctx); err == nil && len(files) > 0 {
 		if len(files) > 20 {
 			files = append(files[:20], fmt.Sprintf("and %d more", len(files)-20))
 		}
