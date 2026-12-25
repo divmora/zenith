@@ -8,7 +8,8 @@ The design and milestones are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ```
 cmd/zenith/         CLI: run (one task → branch + commit; --approve-plan stops after a plan),
-                    resume (--approve [--note] | --feedback), version; human progress on stderr
+                    resume (--approve [--note] | --feedback), scan (read-only, reports findings),
+                    version; human progress on stderr
 pkg/llm/            provider-neutral chat client with tool calling + streaming:
                     openai (+ compatible: azure, ollama, openrouter, groq, deepseek, mistral,
                     xai, together, litellm, openai-compatible), anthropic, gemini, bedrock
@@ -16,6 +17,8 @@ pkg/llm/llmtest/    scripted fake client for deterministic agent-loop tests
 pkg/protocol/       the CLI contract: JSON events, result file, exit codes (the console imports it)
 internal/harness/   the agent loop: plan/execute phases, budgets, nudges, checkpoints, branch + commit,
                     verify-and-fix rounds (verify.go), context compaction (compact.go)
+internal/scan/      findings of `zenith scan`: checks what the model reports, copies the evidence, fingerprints,
+                    recognises known findings
 internal/verify/    detects the project's check command (make test, go test, npm test, ...) and runs it
 internal/tools/     read_file, list_files, grep, write_file, edit_file, run_command, finish
 internal/policy/    workspace confinement, command env allowlist, output truncation
@@ -85,6 +88,11 @@ compatible. Only `pkg/` is public; everything in `internal/` is free to change.
   every tool result follows its call. `alternates()` in the tests checks this; keep it passing.
 - **Planning is read-only.** The plan phase offers only read_file, list_files, grep and propose_plan, creates no
   branch and changes nothing, so a checkpoint is just (base commit + conversation) and resumes in a fresh clone.
+- **Scanning is read-only too.** `zenith scan` offers read_file, list_files, grep, report_finding and finish_scan, and
+  touches neither branches nor files. Findings are kept as they are reported, so a scan that hits a limit loses nothing.
+- **Fingerprints are a contract.** The console stores them. Changing how `internal/scan` computes one, or how
+  `secrets.MaskLines`/`MaskAll` mask evidence (it is part of the hash), makes known findings look new: bump
+  `fingerprintVersion` when you do. zenith reads evidence from the file itself; never take it from the model.
 - **No push during `run`.** Pushing and opening PRs is a separate `publish` step without the model.
 - **The user's git is restored.** Every run snapshots the repository's git config, attributes and hooks
   (shared with linked worktrees) and restores them at the end, so a planted fsmonitor or hook never runs in

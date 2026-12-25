@@ -50,6 +50,7 @@ fallback, Bedrock auth) and add what an agent needs:
 ```
 zenith run      --task "..." --workspace DIR --model SPEC [--approve-plan] [limits] [--events FILE|-]
 zenith resume   --checkpoint FILE (--approve | --feedback "...") [--workspace DIR]
+zenith scan     [--persona NAME] [--task "..."] [--known FILE] [--max-findings N] [limits]   # read-only, reports findings
 zenith publish  --result FILE [--remote URL] [--base B] [--draft]   # push branch + open PR
 zenith version
 ```

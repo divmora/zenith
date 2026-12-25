@@ -21,6 +21,7 @@ Usage:
   zenith run --task "..." [flags]   Do one task in a git repository and commit it on a new branch
   zenith run --persona NAME         Same, as a specialist with its own default task (sentinel, bolt, ...)
   zenith resume --checkpoint FILE   Continue after plan approval (--approve or --feedback "...")
+  zenith scan --persona NAME        Look for problems without changing anything, and report them as findings
   zenith publish --result FILE      Push the run's branch and open a pull request (GitHub, GitLab)
   zenith personas [NAME]            List the built-in personas, or print one
   zenith version                    Print the version
@@ -51,6 +52,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdRun(args[1:], stdout, stderr)
 	case "resume":
 		return cmdResume(args[1:], stdout, stderr)
+	case "scan":
+		return cmdScan(args[1:], os.Stdin, stdout, stderr)
 	case "publish":
 		return cmdPublish(args[1:], stdout, stderr)
 	case "personas":

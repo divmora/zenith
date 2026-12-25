@@ -181,7 +181,7 @@ func (r *runner) summarize(ctx context.Context, req *llm.Request) error {
 	if r.result.Plan != "" && r.phase == protocol.PhaseExecute {
 		head.Text += "\n\n<approved_plan>\n" + r.result.Plan + "\n</approved_plan>"
 	}
-	head.Text += "\n\n<progress_so_far>\nEarlier steps of this run were summarised to save context:\n" + summary + "\n</progress_so_far>"
+	head.Text += "\n\n<progress_so_far>\nEarlier steps of this run were summarised to save context:\n" + summary + "\n</progress_so_far>" + r.findingsSoFar()
 	req.Messages = append([]llm.Message{head}, msgs[k:]...)
 	llm.DropBoundReasoning(req.Messages) // signed for the full history
 	r.lastInput = 0

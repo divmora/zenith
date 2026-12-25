@@ -238,6 +238,10 @@ func (r *runner) redactEvent(e protocol.Event) protocol.Event {
 		c.Message = r.redact.Redact(c.Message)
 		e.Commit = &c
 	}
+	if e.Finding != nil {
+		f := r.redactFinding(*e.Finding)
+		e.Finding = &f
+	}
 	return e
 }
 
@@ -255,6 +259,10 @@ func (r *runner) redactResult() {
 	res.Error = r.redact.Redact(res.Error)
 	for i := range res.Checks {
 		res.Checks[i].Output = r.redact.Redact(res.Checks[i].Output)
+	}
+	for i := range res.Findings {
+		// Again: a value may have been seen only after it was recorded.
+		res.Findings[i] = r.redactFinding(res.Findings[i])
 	}
 }
 

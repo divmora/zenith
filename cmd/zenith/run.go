@@ -78,10 +78,12 @@ type runFlags struct {
 	prices                           multiFlag
 	priceCurrency                    string
 	maxCost                          float64
+	scan                             *harness.ScanConfig // zenith scan
 }
 
-// commonFlags registers the flags run and resume share.
-func commonFlags(fs *flag.FlagSet, f *runFlags) {
+// baseFlags registers the flags run, resume and scan share: where to work,
+// limits and output.
+func baseFlags(fs *flag.FlagSet, f *runFlags) {
 	fs.StringVar(&f.workspace, "workspace", ".", "git repository to work in")
 	fs.IntVar(&f.maxSteps, "max-steps", 100, "maximum model calls")
 	fs.IntVar(&f.maxTokens, "max-tokens", 5_000_000, "maximum input+output tokens over the run")
@@ -91,6 +93,16 @@ func commonFlags(fs *flag.FlagSet, f *runFlags) {
 	fs.StringVar(&f.priceCurrency, "price-currency", "", "currency of --price and --max-cost, reported with the cost (env ZENITH_PRICE_CURRENCY; on resume, the checkpoint's; default USD)")
 	fs.StringVar(&f.events, "events", "", "write JSON events to this file (- for stdout)")
 	fs.StringVar(&f.result, "result", "", "write the result JSON to this file instead of stdout")
+	fs.StringVar(&f.eventsLevel, "events-level", "full", "what --events records: full, or summary (no tool or check output)")
+	fs.IntVar(&f.contextTokens, "context-tokens", 0, "the model's context window; the conversation is compacted before 75% of it (0 = the model's own where zenith knows it, else 128000)")
+	fs.BoolVar(&f.quiet, "quiet", false, "no progress on stderr")
+	fs.BoolVar(&f.noStream, "no-stream", false, "use non-streaming model calls")
+	fs.BoolVar(&f.verbose, "verbose", false, "debug logging on stderr")
+}
+
+// commonFlags registers the flags run and resume share.
+func commonFlags(fs *flag.FlagSet, f *runFlags) {
+	baseFlags(fs, f)
 	fs.StringVar(&f.branch, "branch", "", "branch to create (default <branch-prefix><slug>-<random>, the slug saying what the change does; on resume, overrides the checkpoint's branch)")
 	fs.StringVar(&f.branchPrefix, "branch-prefix", "", "prefix of generated branch names, e.g. ai/ (env ZENITH_BRANCH_PREFIX; on resume, the checkpoint's; default zenith/)")
 	fs.BoolVar(&f.allowDirty, "allow-dirty", false, "start even if the work tree has uncommitted changes (they are committed with the result)")
@@ -102,12 +114,7 @@ func commonFlags(fs *flag.FlagSet, f *runFlags) {
 	fs.IntVar(&f.maxFixAttempts, "max-fix-attempts", 3, "times failing checks go back to the agent to fix (0 = report only)")
 	fs.IntVar(&f.maxFixSteps, "max-fix-steps", 15, "model calls one fix round may use before zenith checks again and counts the attempt (0 = no limit)")
 	fs.BoolVar(&f.noRedact, "no-redact", false, "keep secret values in events and the result (by default they are replaced with [REDACTED])")
-	fs.StringVar(&f.eventsLevel, "events-level", "full", "what --events records: full, or summary (no tool or check output)")
 	fs.DurationVar(&f.checkTimeout, "check-timeout", 10*time.Minute, "timeout for each check command")
-	fs.IntVar(&f.contextTokens, "context-tokens", 0, "the model's context window; the conversation is compacted before 75% of it (0 = the model's own where zenith knows it, else 128000)")
-	fs.BoolVar(&f.quiet, "quiet", false, "no progress on stderr")
-	fs.BoolVar(&f.noStream, "no-stream", false, "use non-streaming model calls")
-	fs.BoolVar(&f.verbose, "verbose", false, "debug logging on stderr")
 	fs.StringVar(&f.commitName, "commit-name", "", "author and committer name of zenith's commit (env ZENITH_COMMIT_NAME, then GIT_AUTHOR_NAME / GIT_COMMITTER_NAME; default Zenith)")
 	fs.StringVar(&f.commitEmail, "commit-email", "", "author and committer email of zenith's commit (env ZENITH_COMMIT_EMAIL, then GIT_AUTHOR_EMAIL / GIT_COMMITTER_EMAIL; default zenith@noreply.divmora.com)")
 	fs.Var(&f.coAuthors, "co-author", `add a "Co-authored-by: Name <email>" trailer to zenith's commit (repeatable)`)
@@ -179,25 +186,9 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parse(fs, args, stderr); !ok {
 		return code
 	}
-	var p *persona.Persona
-	switch {
-	case f.persona != "" && f.personaFile != "":
-		return f.fail(stderr, "use --persona or --persona-file, not both")
-	case f.persona != "":
-		got, err := persona.Get(f.persona)
-		if err != nil {
-			return f.fail(stderr, "%v", err)
-		}
-		p = &got
-	case f.personaFile != "":
-		got, err := persona.Load(f.personaFile)
-		if err != nil {
-			return f.fail(stderr, "%v", err)
-		}
-		if abs, err := filepath.Abs(f.personaFile); err == nil {
-			f.personaFile = abs
-		}
-		p = &got
+	p, err := f.loadPersona()
+	if err != nil {
+		return f.fail(stderr, "%v", err)
 	}
 	if p != nil && f.task == "" && f.taskFile == "" {
 		f.task = p.Task
@@ -209,9 +200,6 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return f.fail(stderr, "%v", err)
 	}
-	if p != nil {
-		f.personaInfo = p.Info()
-	}
 	if f.noVerify && len(f.verify) > 0 {
 		return f.fail(stderr, "use --verify or --no-verify, not both")
 	}
@@ -219,6 +207,30 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		return f.fail(stderr, "--approve-plan needs --checkpoint FILE")
 	}
 	return execute(f, task, nil, stdout, stderr)
+}
+
+// loadPersona reads the persona the flags name, if any.
+func (f *runFlags) loadPersona() (*persona.Persona, error) {
+	var p persona.Persona
+	var err error
+	switch {
+	case f.persona != "" && f.personaFile != "":
+		return nil, errors.New("use --persona or --persona-file, not both")
+	case f.persona != "":
+		p, err = persona.Get(f.persona)
+	case f.personaFile != "":
+		p, err = persona.Load(f.personaFile)
+		if abs, aerr := filepath.Abs(f.personaFile); aerr == nil {
+			f.personaFile = abs
+		}
+	default:
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	f.personaInfo = p.Info()
+	return &p, nil
 }
 
 const resumeUsage = `Usage: zenith resume --checkpoint FILE (--approve | --feedback "...") [flags]
@@ -399,6 +411,7 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 		BranchPrefix:   firstTrimmed(f.branchPrefix, os.Getenv("ZENITH_BRANCH_PREFIX")),
 		AllowDirty:     f.allowDirty,
 		Logger:         logger,
+		Scan:           f.scan,
 		Emit: func(e protocol.Event) {
 			for _, s := range sinks {
 				s(e)

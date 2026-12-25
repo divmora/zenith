@@ -7,7 +7,8 @@
 //   - plan first: explore read-only, propose a plan, save a checkpoint and
 //     stop with awaiting_approval;
 //   - resume with approval: continue the checkpoint in the execute phase;
-//   - resume with feedback: continue planning and propose a revised plan.
+//   - resume with feedback: continue planning and propose a revised plan;
+//   - scan: explore read-only and report findings (scan.go).
 package harness
 
 import (
@@ -28,6 +29,7 @@ import (
 	"github.com/divmora/zenith/internal/gitx"
 	"github.com/divmora/zenith/internal/policy"
 	"github.com/divmora/zenith/internal/prompt"
+	"github.com/divmora/zenith/internal/scan"
 	"github.com/divmora/zenith/internal/secrets"
 	"github.com/divmora/zenith/internal/tools"
 	"github.com/divmora/zenith/internal/verify"
@@ -130,6 +132,11 @@ type Config struct {
 	// ApproveNotes are reviewer notes sent with an approval.
 	ApproveNotes string
 
+	// Scan, when set, makes this a scan: it only reads and reports
+	// findings. Everything about branches, commits, checks, plans and
+	// resuming is ignored.
+	Scan *ScanConfig
+
 	// Emit receives every event (in order, from one goroutine). Optional.
 	Emit func(protocol.Event)
 	// OnDelta receives streaming text while the model replies. When nil,
@@ -200,6 +207,8 @@ type runner struct {
 	repo     gitx.Git       // the workspace's repository (the user's checkout)
 	worktree string         // the worktree directory, when Config.Worktree
 	guard    *gitx.Snapshot // git config and hooks at the start
+
+	book *scan.Book // the findings, when scanning
 }
 
 // Run executes the task. Failures of the task itself (the model gave up, a
@@ -237,6 +246,18 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 	if cfg.CheckTimeout <= 0 {
 		cfg.CheckTimeout = defaultCheckTimeout
 	}
+	if cfg.Scan != nil {
+		sc := *cfg.Scan
+		if sc.MaxFindings <= 0 {
+			sc.MaxFindings = defaultMaxFindings
+		}
+		cfg.Scan = &sc
+		if strings.TrimSpace(cfg.Task) == "" {
+			cfg.Task = scanTask(cfg.Persona)
+		}
+		cfg.Resume, cfg.PlanFirst, cfg.Worktree = nil, false, false
+		cfg.MaxFixAttempts, cfg.MaxFixSteps = 0, 0
+	}
 	if cp := cfg.Resume; cp != nil {
 		cfg.Task = cp.Task
 		cfg.Persona = cp.Persona
@@ -273,7 +294,12 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 		Limits: protocol.Limits{MaxSteps: cfg.MaxSteps, MaxTokens: cfg.MaxTokens, MaxCost: max(cfg.MaxCost, 0), TimeoutS: int64(cfg.Timeout / time.Second),
 			MaxFixAttempts: cfg.MaxFixAttempts, MaxFixSteps: max(cfg.MaxFixSteps, 0), ContextTokens: r.cfg.ContextTokens, ContextSource: r.contextSource},
 	}
-	req, warnings, err := r.setup(ctx)
+	setup := r.setup
+	if cfg.Scan != nil {
+		r.result.Limits.MaxFindings = cfg.Scan.MaxFindings
+		setup = r.setupScan
+	}
+	req, warnings, err := setup(ctx)
 	if err != nil {
 		r.removeWorktree()
 		return nil, &SetupError{Err: err}
@@ -299,8 +325,11 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	set := cfg.Tools
-	if r.phase == protocol.PhasePlan {
+	switch r.phase {
+	case protocol.PhasePlan:
 		set = cfg.PlanTools
+	case protocol.PhaseScan:
+		set = r.scanTools()
 	}
 	var out outcome
 	if r.phase == protocol.PhaseExecute && !r.runBaseline(runCtx, req) {
@@ -587,8 +616,11 @@ type outcome struct {
 // context, to tell a timeout from a cancellation.
 func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.Set) outcome {
 	nudge, terminal := prompt.Nudge, tools.Finish
-	if r.phase == protocol.PhasePlan {
+	switch r.phase {
+	case protocol.PhasePlan:
 		nudge, terminal = prompt.NudgePlan, tools.ProposePlan
+	case protocol.PhaseScan:
+		nudge, terminal = prompt.NudgeScan, tools.FinishScan
 	}
 	nudges := 0
 	for {
@@ -652,6 +684,10 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 					return r.planned(text, "")
 				}
 				r.result.Summary = text
+				if r.phase == protocol.PhaseScan {
+					r.result.Status = protocol.StatusDone
+					return outcome{}
+				}
 				if report, again := r.verifyFinished(ctx, parent); again {
 					nudges = 0
 					req.Messages = append(req.Messages, llm.Message{Role: llm.User, Text: report})
@@ -666,6 +702,16 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 
 		results, end := r.runTools(ctx, set, terminal, resp.Message.ToolCalls)
 		req.Messages = append(req.Messages, llm.Message{Role: llm.User, ToolResults: results})
+		if r.phase == protocol.PhaseScan && end != nil {
+			var in tools.FinishScanInput
+			_ = json.Unmarshal(end, &in)
+			r.result.Summary = cleanText(in.Summary)
+			r.result.Status = protocol.StatusDone
+			return outcome{}
+		}
+		if r.scanFull() {
+			return outcome{}
+		}
 		if end == nil {
 			continue
 		}

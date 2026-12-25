@@ -82,6 +82,45 @@ func values(text string) []string {
 			out = append(out, m[1])
 		}
 	}
+	return append(out, keyBody(text)...)
+}
+
+var (
+	keyHeader = regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----`)
+	// lineBreak also splits keys written on one line with escaped breaks.
+	lineBreak = regexp.MustCompile(`\r?\n|(?:\\r)?\\n`)
+	// lineNumber is what read_file puts before a line.
+	lineNumber = regexp.MustCompile(`^\s*\d+\t`)
+	keyLine    = regexp.MustCompile(`^[A-Za-z0-9+/=]+$`)
+	keyAttr    = regexp.MustCompile(`^(?:Proc-Type|DEK-Info|Version|Comment):`)
+)
+
+// minKeyLine keeps the short last line of a key from being learned as a
+// value of its own, which would hide ordinary words elsewhere.
+const minKeyLine = 16
+
+// keyBody returns the lines between the header and footer of every private
+// key in text: the header alone is not the secret.
+func keyBody(text string) []string {
+	var out []string
+	for _, at := range keyHeader.FindAllStringIndex(text, -1) {
+		// The first piece is the rest of the header's own line.
+	lines:
+		for _, l := range lineBreak.Split(text[at[1]:], -1) {
+			l = strings.Trim(lineNumber.ReplaceAllString(l, ""), " \t\r\"'`,+\\")
+			switch {
+			case l == "" || keyAttr.MatchString(l):
+				continue
+			case keyLine.MatchString(l):
+				if len(l) >= minKeyLine {
+					out = append(out, l)
+				}
+				continue
+			default:
+				break lines // the footer, or something that isn't a key
+			}
+		}
+	}
 	return out
 }
 

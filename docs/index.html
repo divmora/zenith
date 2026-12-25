@@ -229,12 +229,13 @@ docker run --rm --user <span class="s">"$(id -u):$(id -g)"</span> -v <span class
 <section id="cli" class="alt">
   <div class="wrap">
     <div class="eyebrow">CLI reference</div>
-    <h2>Four commands</h2>
+    <h2>Five commands</h2>
     <div class="tablewrap"><table>
       <thead><tr><th>Command</th><th>What it does</th></tr></thead>
       <tbody>
         <tr><td><code>run</code></td><td>Do one task and commit it on a new branch. Task: <code>--task</code>, <code>--task-file</code>, <code>--persona</code>, <code>--persona-file</code>. Where: <code>--workspace</code>, <code>--worktree</code>, <code>--branch</code>. Plan: <code>--approve-plan</code>, <code>--checkpoint</code>. Limits: <code>--max-steps</code>, <code>--max-tokens</code>, <code>--max-cost</code> (with <code>--price</code>), <code>--timeout</code>, <code>--context-tokens</code>. Checks: <code>--verify</code>, <code>--no-verify</code>, <code>--max-fix-attempts</code>. Output: <code>--result</code>, <code>--events</code>, <code>--quiet</code>.</td></tr>
         <tr><td><code>resume</code></td><td>Continue from a plan checkpoint: <code>--approve</code> (with an optional <code>--note</code>) or <code>--feedback</code>.</td></tr>
+        <tr><td><code>scan</code></td><td>Look for problems without changing anything and report them as findings with severity, evidence and a suggested fix: <code>--persona</code>, <code>--task</code>, <code>--known</code> (findings not to report again), <code>--max-findings</code>, and the limits and output flags of <code>run</code>.</td></tr>
         <tr><td><code>publish</code></td><td>Push the run's verified commit and open a pull request or merge request: <code>--result</code>, <code>--remote</code>, <code>--base</code>, <code>--title</code>, <code>--draft</code>, <code>--allow-incomplete</code>, <code>--platform</code>, <code>--api-url</code>.</td></tr>
         <tr><td><code>personas [NAME]</code></td><td>List the built-in personas, or print one.</td></tr>
       </tbody>

@@ -97,7 +97,11 @@ func (p *progress) event(e protocol.Event) {
 		if e.Task.Worktree != "" {
 			p.printf("  worktree  %s\n", e.Task.Worktree)
 		}
-		p.printf("  base      %s\n  branch    %s\n  model     %s\n", short(e.Task.BaseSHA), branch, e.Task.Model)
+		p.printf("  base      %s\n", short(e.Task.BaseSHA))
+		if e.Phase != protocol.PhaseScan {
+			p.printf("  branch    %s\n", branch)
+		}
+		p.printf("  model     %s\n", e.Task.Model)
 		p.printf("  context   %d tokens (%s)\n\n", e.Task.ContextTokens, contextSource(e.Task.ContextSource))
 	case protocol.EventModelCallStart:
 		p.streamed, p.reasoning = false, false
@@ -132,6 +136,9 @@ func (p *progress) event(e protocol.Event) {
 			status = "timed out"
 		}
 		p.printf("%s check (%s) %s: %s, %dms\n", mark, label, c.Command, status, c.DurationMS)
+	case protocol.EventFinding:
+		f := e.Finding
+		p.printf("! %s (%s, %s confidence) %s:%d: %s\n", f.Severity, f.Category, f.Confidence, f.Path, f.StartLine, f.Title)
 	case protocol.EventCompacted:
 		p.printf("(context compacted: %s)\n", e.Text)
 	case protocol.EventWarning:
@@ -158,6 +165,9 @@ func (p *progress) event(e protocol.Event) {
 		}
 		if r.Summary != "" {
 			p.printf("\n%s\n", r.Summary)
+		}
+		if e.Phase == protocol.PhaseScan {
+			p.printf("\n%d new finding(s)\n", len(r.Findings))
 		}
 		if r.Worktree == "" && r.CommitSHA != "" && r.Branch != "" {
 			where := r.BaseBranch
