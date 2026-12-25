@@ -125,11 +125,21 @@ var passEnv = []string{
 	"COMPOSER_HOME",
 }
 
+// ProxyVars are the variables that say which proxy to use. Tools disagree
+// on the case, so both count.
+var ProxyVars = []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"}
+
 // CommandEnv returns the environment for commands the model runs: the
-// allowlist above, plus extra names the operator chose to pass, plus fixed
-// settings that keep tools non-interactive.
+// allowlist above, the proxy variables unless they carry a login
+// (http://user:password@proxy), plus extra names the operator chose to
+// pass, plus fixed settings that keep tools non-interactive.
 func CommandEnv(extra []string) []string {
 	names := append(append([]string(nil), passEnv...), extra...)
+	for _, n := range ProxyVars {
+		if !strings.Contains(os.Getenv(n), "@") {
+			names = append(names, n)
+		}
+	}
 	seen := map[string]bool{}
 	var env []string
 	for _, n := range names {
