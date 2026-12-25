@@ -4,13 +4,15 @@
 // .gitattributes. Git executes some settings (fsmonitor, hooks, filter
 // drivers, external diff, pagers), so every call here turns those off and
 // runs with the same scrubbed environment as the model's commands: even if
-// something slips through, it gets no secrets.
+// something slips through, it gets no secrets. Only Push gets more: the
+// host token and the proxy.
 package gitx
 
 import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -118,7 +120,8 @@ type PushOptions struct {
 
 // Push pushes sha to refs/heads/branch at url. Hooks stay off and only
 // the one transport is allowed; redirects are not followed, so the header
-// cannot be sent anywhere else.
+// cannot be sent anywhere else. It is the only git call that uses the
+// network, so it gets the proxy variables, with a login if they have one.
 func (g Git) Push(ctx context.Context, url, sha, branch string, o PushOptions) (string, error) {
 	proto := o.Protocol
 	if proto == "" {
@@ -130,7 +133,7 @@ func (g Git) Push(ctx context.Context, url, sha, branch string, o PushOptions) (
 		"-c", "push.recurseSubmodules=no",
 		"push", "--porcelain", "--no-verify", url, sha+":refs/heads/"+branch)
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Env = append(policy.CommandEnv(nil), "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1", "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = append(policy.CommandEnv(policy.ProxyVars), "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1", "GIT_OPTIONAL_LOCKS=0")
 	if o.Header != "" {
 		key := "http.extraHeader"
 		if scheme, rest, ok := strings.Cut(url, "://"); ok {
@@ -146,6 +149,11 @@ func (g Git) Push(ctx context.Context, url, sha, branch string, o PushOptions) (
 		msg := strings.TrimSpace(stderr.String() + "\n" + stdout.String())
 		if o.Header != "" {
 			msg = strings.ReplaceAll(msg, o.Header, "[header]")
+		}
+		for _, n := range policy.ProxyVars {
+			if v := os.Getenv(n); strings.Contains(v, "@") {
+				msg = strings.ReplaceAll(msg, v, "[proxy]")
+			}
 		}
 		return "", fmt.Errorf("git push %s: %w: %s", branch, err, msg)
 	}

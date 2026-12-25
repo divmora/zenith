@@ -79,6 +79,27 @@ func TestCommandEnv(t *testing.T) {
 	}
 }
 
+func TestCommandEnvProxy(t *testing.T) {
+	for _, n := range ProxyVars {
+		t.Setenv(n, "")
+	}
+	t.Setenv("HTTPS_PROXY", "http://proxy:3128")
+	t.Setenv("no_proxy", ".internal")
+	t.Setenv("HTTP_PROXY", "http://user:proxy-password@proxy:3128")
+	env := strings.Join(CommandEnv(nil), "\n")
+	for _, want := range []string{"HTTPS_PROXY=http://proxy:3128", "no_proxy=.internal"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("env missing %s", want)
+		}
+	}
+	if strings.Contains(env, "proxy-password") {
+		t.Errorf("a proxy login leaked into command env:\n%s", env)
+	}
+	if env := strings.Join(CommandEnv([]string{"HTTP_PROXY"}), "\n"); !strings.Contains(env, "proxy-password") {
+		t.Error("a proxy variable passed on purpose is missing")
+	}
+}
+
 func TestTruncate(t *testing.T) {
 	if got := Truncate("short", 100); got != "short" {
 		t.Errorf("got %q", got)

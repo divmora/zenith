@@ -1,12 +1,18 @@
 package gitx
 
 import (
+	"bufio"
 	"context"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/divmora/zenith/internal/policy"
 )
 
 func TestChangedFiles(t *testing.T) {
@@ -54,5 +60,74 @@ func TestChangedFiles(t *testing.T) {
 	slices.Sort(files)
 	if want := []string{"a/edited.txt", "gone.txt", "new name.txt", "new/café.txt"}; !slices.Equal(files, want) {
 		t.Errorf("files = %q, want %q", files, want)
+	}
+}
+
+// TestPushProxy checks that a push goes through the proxy, login included,
+// and that the login stays out of the error.
+func TestPushProxy(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	g := Git{Dir: dir}
+	for _, args := range [][]string{{"init", "--quiet"}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "x"}} {
+		if _, err := g.Run(ctx, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sha, err := g.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range policy.ProxyVars {
+		t.Setenv(n, "")
+		_ = os.Unsetenv(n)
+	}
+
+	// A proxy that asks for a login (some git versions send it only then),
+	// records what it gets and refuses it.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	seen := make(chan *http.Request, 10)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			answer := "403 Forbidden"
+			if r, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
+				if r.Header.Get("Proxy-Authorization") == "" {
+					answer = "407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"proxy\""
+				} else {
+					seen <- r
+				}
+			}
+			_, _ = c.Write([]byte("HTTP/1.1 " + answer + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+			_ = c.Close()
+		}
+	}()
+	push := func() error {
+		_, err := g.Push(ctx, "https://git.invalid/acme/demo.git", sha, "b", PushOptions{})
+		return err
+	}
+	t.Setenv("HTTPS_PROXY", "http://user:proxy-password@"+ln.Addr().String())
+	if err := push(); err == nil {
+		t.Fatal("the push should fail: the proxy refuses it")
+	}
+	select {
+	case r := <-seen:
+		if _, pw, _ := (&http.Request{Header: http.Header{"Authorization": r.Header["Proxy-Authorization"]}}).BasicAuth(); r.Method != http.MethodConnect || r.Host != "git.invalid:443" || pw != "proxy-password" {
+			t.Errorf("proxy got %s %s, password %q", r.Method, r.Host, pw)
+		}
+	default:
+		t.Error("the push did not reach the proxy with its login")
+	}
+
+	t.Setenv("HTTPS_PROXY", "http://user:proxy-password@/")
+	if err := push(); err == nil || strings.Contains(err.Error(), "proxy-password") {
+		t.Errorf("push with a bad proxy URL = %v", err)
 	}
 }
