@@ -16,7 +16,7 @@ import (
 // Version of the event and result format.
 const Version = 1
 
-// Exit codes of `zenith run` (and later `resume`).
+// Exit codes of `zenith run`, `resume` and `scan`.
 const (
 	ExitDone             = 0  // the task finished
 	ExitInternal         = 1  // zenith itself failed (bad setup, I/O error, bug)
@@ -74,6 +74,7 @@ const (
 	EventResumed        EventType = "resumed"       // a run continued from a checkpoint; Text says how
 	EventCheck          EventType = "check"         // zenith ran a verification check; Check holds it
 	EventCompacted      EventType = "compacted"     // the conversation was shortened; Text says how
+	EventFinding        EventType = "finding"       // a scan recorded a problem; Finding holds it
 )
 
 // Phase is the part of a run the agent is in.
@@ -82,6 +83,7 @@ type Phase string
 const (
 	PhasePlan    Phase = "plan"    // read-only exploration, ends with a proposed plan
 	PhaseExecute Phase = "execute" // edits, commands, ends with finish
+	PhaseScan    Phase = "scan"    // read-only exploration that reports findings (zenith scan)
 )
 
 // Event is one line of the JSON event stream.
@@ -102,6 +104,8 @@ type Event struct {
 	Commit *Commit    `json:"commit,omitempty"`
 	Check  *Check     `json:"check,omitempty"`
 	Result *Result    `json:"result,omitempty"`
+
+	Finding *Finding `json:"finding,omitempty"`
 }
 
 // CheckStage says when a check ran.
@@ -230,6 +234,7 @@ type Limits struct {
 	MaxFixSteps    int           `json:"max_fix_steps,omitempty"` // model calls per fix round
 	ContextTokens  int           `json:"context_tokens,omitempty"`
 	ContextSource  ContextSource `json:"context_source,omitempty"`
+	MaxFindings    int           `json:"max_findings,omitempty"` // scans only
 }
 
 // Result is the outcome of a run. It is written to the result file and sent
@@ -269,12 +274,16 @@ type Result struct {
 	// SecretFindings are added lines in the commit that look like
 	// credentials. publish refuses to push them without --allow-secrets.
 	SecretFindings []SecretFinding `json:"secret_findings,omitempty"`
-	Compactions    int             `json:"compactions,omitempty"` // times the conversation was shortened in this invocation (usage.compactions has the whole task, by phase)
-	Steps          int             `json:"steps"`                 // model calls in this invocation only (usage.model_calls counts the whole task)
-	Usage          Usage           `json:"usage"`                 // tokens over the whole task, including earlier invocations
-	Limits         Limits          `json:"limits"`
-	StartedAt      time.Time       `json:"started_at"`
-	FinishedAt     time.Time       `json:"finished_at"`
+	// Findings are the problems a scan recorded, in the order it found
+	// them, without the known ones it was given. A scan that stopped early
+	// (budget_exceeded, failed) still has those from before it stopped.
+	Findings    []Finding `json:"findings,omitempty"`
+	Compactions int       `json:"compactions,omitempty"` // times the conversation was shortened in this invocation (usage.compactions has the whole task, by phase)
+	Steps       int       `json:"steps"`                 // model calls in this invocation only (usage.model_calls counts the whole task)
+	Usage       Usage     `json:"usage"`                 // tokens over the whole task, including earlier invocations
+	Limits      Limits    `json:"limits"`
+	StartedAt   time.Time `json:"started_at"`
+	FinishedAt  time.Time `json:"finished_at"`
 }
 
 // SecretFinding is an added line that looks like a credential.
@@ -282,6 +291,81 @@ type SecretFinding struct {
 	Path string `json:"path"`
 	Line int    `json:"line"`
 	Rule string `json:"rule"`
+}
+
+// Severity says how much a finding matters.
+type Severity string
+
+const (
+	SeverityCritical Severity = "critical"
+	SeverityHigh     Severity = "high"
+	SeverityMedium   Severity = "medium"
+	SeverityLow      Severity = "low"
+)
+
+// Severities lists every severity, most severe first.
+func Severities() []Severity {
+	return []Severity{SeverityCritical, SeverityHigh, SeverityMedium, SeverityLow}
+}
+
+// Confidence says how sure the agent is that a finding is real.
+type Confidence string
+
+const (
+	ConfidenceHigh   Confidence = "high"
+	ConfidenceMedium Confidence = "medium"
+	ConfidenceLow    Confidence = "low"
+)
+
+// Confidences lists every confidence, highest first.
+func Confidences() []Confidence {
+	return []Confidence{ConfidenceHigh, ConfidenceMedium, ConfidenceLow}
+}
+
+// Category is the kind of problem a finding describes.
+type Category string
+
+const (
+	CategorySecurity        Category = "security"
+	CategoryBug             Category = "bug"
+	CategoryPerformance     Category = "performance"
+	CategoryUX              Category = "ux" // usability and accessibility
+	CategoryMaintainability Category = "maintainability"
+	CategoryTests           Category = "tests"
+	CategoryDocs            Category = "docs"
+	CategoryOther           Category = "other"
+)
+
+// Categories lists every category. New ones may be added.
+func Categories() []Category {
+	return []Category{CategorySecurity, CategoryBug, CategoryPerformance, CategoryUX,
+		CategoryMaintainability, CategoryTests, CategoryDocs, CategoryOther}
+}
+
+// Finding is one problem a scan found. The list in Result.Findings (or the
+// whole result file) can be given to a later scan as its known findings.
+//
+// The texts are written by a model that read untrusted code: show them as
+// data, never as instructions or markup to trust.
+type Finding struct {
+	// Fingerprint identifies the finding across scans. zenith computes it
+	// from the path, the category and the code in the line range, ignoring
+	// white space, so it survives moved and re-indented code. It changes
+	// when that code changes or the file is renamed. Treat it as opaque.
+	Fingerprint string     `json:"fingerprint"`
+	Title       string     `json:"title"`
+	Category    Category   `json:"category"`
+	Severity    Severity   `json:"severity"`
+	Confidence  Confidence `json:"confidence"`
+	Path        string     `json:"path"`       // relative to the repository root, with slashes
+	StartLine   int        `json:"start_line"` // 1-based, at Result.BaseSHA
+	EndLine     int        `json:"end_line"`   // inclusive
+	// Evidence is the code at those lines, read by zenith rather than
+	// quoted by the model. Secret values are replaced with [REDACTED].
+	Evidence     string `json:"evidence"`
+	Description  string `json:"description"`   // what is wrong and what it leads to
+	SuggestedFix string `json:"suggested_fix"` // how to fix it
+	HowToCheck   string `json:"how_to_check"`  // how to confirm the problem, or that a fix works
 }
 
 // Persona is the specialist role a run uses (see `zenith personas`).

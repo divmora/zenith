@@ -13,7 +13,7 @@ ready for a pull request.
 - **Plan first**: an optional read-only planning phase you approve before any file changes.
 - **Safe by design**: the model's tools never see your API keys or git credentials; pushing is a separate step.
 
-> **Status: early development.** `run`, `resume` and `publish` work; the CLI contract may still change
+> **Status: early development.** `run`, `resume`, `scan` and `publish` work; the CLI contract may still change
 > before 1.0. The roadmap and design are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Usage
@@ -102,6 +102,52 @@ per line (`--events-level summary` leaves out tool and check output). Secret val
 invocation; `usage.model_calls` counts the whole task, including planning. Exit codes: 0 done, 10 awaiting
 approval, 20 budget exceeded, 30 failed, 1 internal error, 2 usage (with `--result`, a result with status
 `usage_error` is still written).
+
+### Scan for problems
+
+`zenith scan` looks for problems instead of fixing one. It only reads: it has the planning tools, runs no
+commands, and makes no branch or commit.
+
+```bash
+zenith scan --persona sentinel --workspace ./repo --result /tmp/scan.json
+zenith scan --persona sentinel --workspace ./repo --known /tmp/scan.json      # only what is new since then
+zenith scan --persona bolt --task "Only look at internal/api" --max-findings 5 --max-tokens 500000
+```
+
+`--persona` (or `--persona-file`) says what to look for and `--task` narrows it; without either, the scan covers
+problems of every kind. The result's `findings` lists each problem, as does a `finding` event when it is found
+(`Finding` in [`pkg/protocol`](pkg/protocol/protocol.go)):
+
+```json
+{
+  "fingerprint": "v1-d347adc3379d757d9a39c1b5c79a5378-1-0",
+  "title": "SQL injection in the user lookup",
+  "category": "security",
+  "severity": "high",
+  "confidence": "high",
+  "path": "db/user.go",
+  "start_line": 42,
+  "end_line": 42,
+  "evidence": "\trow := db.QueryRow(\"SELECT * FROM users WHERE id = \" + id)",
+  "description": "...",
+  "suggested_fix": "...",
+  "how_to_check": "..."
+}
+```
+
+- `category` is `security`, `bug`, `performance`, `ux`, `maintainability`, `tests`, `docs` or `other`; `severity` is
+  `critical`, `high`, `medium` or `low`; `confidence` is `high`, `medium` or `low`.
+- `evidence` is the code at those lines (`base_sha` says of which commit), copied by zenith rather than quoted by
+  the model. Secret values in it are replaced with `[REDACTED]`, more strictly than elsewhere and always.
+- `fingerprint` identifies the finding across scans. It is made from the path, the category and the code itself,
+  without white space, so it stays the same when lines move or are re-indented. It changes when that code changes
+  or the file is renamed. Treat it as an opaque string.
+- `--known FILE` (`-` for stdin) takes the result of an earlier scan or a JSON array of findings, and those are not
+  reported again. The agent is told about them, and zenith looks up where their code is now and turns down a new
+  finding on the same lines, unless the agent says it is a different problem. Findings that are already fixed
+  can be left out of the file, so that they are reported if they come back.
+- A scan stops after `--max-findings` new findings (default 20, exit 0 with a warning) or at `--max-steps`,
+  `--max-tokens`, `--max-cost` or `--timeout` (exit 20). What it found until then is in the result.
 
 ### Open the pull request
 
