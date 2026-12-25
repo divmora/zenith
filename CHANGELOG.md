@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/divmora/zenith/compare/v0.4.1...v0.4.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* **publish:** push through the configured proxy ([#61](https://github.com/divmora/zenith/issues/61)) ([36f11ab](https://github.com/divmora/zenith/commit/36f11ab9b5b163b67d3b3edc87c5bb4f9029d9cb))
+
 ## [0.4.1](https://github.com/divmora/zenith/compare/v0.4.0...v0.4.1) (2026-12-25)
 
 
