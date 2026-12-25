@@ -3,6 +3,7 @@ bin/
 dist/
 *.exe
 /zenith
+/cmd/zenith/zenith
 
 # Test artifacts
 *.test
