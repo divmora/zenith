@@ -83,7 +83,8 @@ func TestPushProxy(t *testing.T) {
 		_ = os.Unsetenv(n)
 	}
 
-	// A proxy that records what it is asked for and refuses it.
+	// A proxy that asks for a login (some git versions send it only then),
+	// records what it gets and refuses it.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -96,10 +97,15 @@ func TestPushProxy(t *testing.T) {
 			if err != nil {
 				return
 			}
+			answer := "403 Forbidden"
 			if r, err := http.ReadRequest(bufio.NewReader(c)); err == nil {
-				seen <- r
+				if r.Header.Get("Proxy-Authorization") == "" {
+					answer = "407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"proxy\""
+				} else {
+					seen <- r
+				}
 			}
-			_, _ = c.Write([]byte("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"))
+			_, _ = c.Write([]byte("HTTP/1.1 " + answer + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
 			_ = c.Close()
 		}
 	}()
@@ -113,11 +119,11 @@ func TestPushProxy(t *testing.T) {
 	}
 	select {
 	case r := <-seen:
-		if r.Method != http.MethodConnect || r.Host != "git.invalid:443" || r.Header.Get("Proxy-Authorization") == "" {
-			t.Errorf("proxy got %s %s, login %q", r.Method, r.Host, r.Header.Get("Proxy-Authorization"))
+		if _, pw, _ := (&http.Request{Header: http.Header{"Authorization": r.Header["Proxy-Authorization"]}}).BasicAuth(); r.Method != http.MethodConnect || r.Host != "git.invalid:443" || pw != "proxy-password" {
+			t.Errorf("proxy got %s %s, password %q", r.Method, r.Host, pw)
 		}
 	default:
-		t.Error("the push did not use the proxy")
+		t.Error("the push did not reach the proxy with its login")
 	}
 
 	t.Setenv("HTTPS_PROXY", "http://user:proxy-password@/")
