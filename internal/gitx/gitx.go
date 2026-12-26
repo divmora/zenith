@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/divmora/zenith/internal/policy"
@@ -46,9 +47,13 @@ func (g Git) Run(ctx context.Context, args ...string) (string, error) {
 
 // RunRaw is Run without trimming (for -z output).
 func (g Git) RunRaw(ctx context.Context, args ...string) (string, error) {
+	return g.runEnv(ctx, nil, args...)
+}
+
+func (g Git) runEnv(ctx context.Context, env []string, args ...string) (string, error) {
 	full := append(append([]string{"-C", g.Dir}, safeConfig...), args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
-	cmd.Env = append(policy.CommandEnv(nil), "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1", "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = append(append(policy.CommandEnv(nil), "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1", "GIT_OPTIONAL_LOCKS=0"), env...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -105,6 +110,48 @@ func (g Git) ChangedFiles(ctx context.Context) ([]string, error) {
 		}
 	}
 	return files, nil
+}
+
+// DiffWorktree returns the diff from base to the files as they are now,
+// untracked ones included, and the names of the changed files. pathspecs
+// narrow what counts. The repository's index is not touched: a copy is used.
+func (g Git) DiffWorktree(ctx context.Context, base string, pathspecs ...string) (diff string, files []string, err error) {
+	dir, err := os.MkdirTemp("", "zenith-index-")
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	index := filepath.Join(dir, "index")
+	src, err := g.Run(ctx, "rev-parse", "--git-path", "index")
+	if err != nil {
+		return "", nil, err
+	}
+	if !filepath.IsAbs(src) {
+		src = filepath.Join(g.Dir, src)
+	}
+	// The copy keeps git's stat cache, so unchanged files aren't hashed again.
+	if data, err := os.ReadFile(src); err == nil {
+		if err := os.WriteFile(index, data, 0o600); err != nil {
+			return "", nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return "", nil, err
+	}
+	env := []string{"GIT_INDEX_FILE=" + index}
+	if _, err := g.runEnv(ctx, env, append([]string{"add", "--all", "--", "."}, pathspecs...)...); err != nil {
+		return "", nil, err
+	}
+	names, err := g.runEnv(ctx, env, "diff", "--cached", "--name-only", "-z", "--no-ext-diff", base)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, f := range strings.Split(names, "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	diff, err = g.runEnv(ctx, env, "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", base)
+	return diff, files, err
 }
 
 // PushOptions configures Push.

@@ -422,3 +422,45 @@ func TestParsePrices(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewFlags(t *testing.T) {
+	dir := gitRepo(t)
+	var stdout, stderr bytes.Buffer
+	base := []string{"run", "--task", "x", "--workspace", dir, "--model", "fake:m", "--no-verify"}
+	if code := run(append(base, "--max-review-tokens", "0"), &stdout, &stderr); code != protocol.ExitUsage || !strings.Contains(stderr.String(), "--no-review") {
+		t.Errorf("--max-review-tokens 0: exit %d %s", code, stderr.String())
+	}
+	if code := run(append(base, "--review-model", "nope"), &stdout, &stderr); code != protocol.ExitUsage {
+		t.Errorf("bad review model: exit %d", code)
+	}
+
+	work := []llmtest.Step{
+		llmtest.Call("1", "write_file", map[string]any{"path": "a.txt", "content": "a\n"}),
+		llmtest.Call("2", "finish", map[string]any{"summary": "ok", "success": true}),
+	}
+	review := llmtest.Call("3", "submit_review", map[string]any{"performance_claim": "none", "remarks": []any{
+		map[string]any{"kind": "bug", "severity": "high", "title": "a is wrong", "detail": "it is"}}})
+	script(append(work, review)...)
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(append(base, "--max-review-rounds", "0"), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d %s", code, stderr.String())
+	}
+	var res protocol.Result
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil || len(res.Review.Unresolved()) != 1 || res.Limits.MaxReviewTokens != 500_000 {
+		t.Errorf("result: %v %+v", err, res)
+	}
+	if out := stderr.String(); !strings.Contains(out, "reviewing the change") || !strings.Contains(out, "! R1 high (bug) a is wrong") {
+		t.Errorf("progress:\n%s", out)
+	}
+
+	script(work...)
+	stdout.Reset()
+	if code := run(append(base, "--no-review"), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d %s", code, stderr.String())
+	}
+	res = protocol.Result{}
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil || res.Review != nil {
+		t.Errorf("--no-review: %v %+v", err, res.Review)
+	}
+}
