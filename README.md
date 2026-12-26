@@ -13,7 +13,7 @@ ready for a pull request.
 - **Plan first**: an optional read-only planning phase you approve before any file changes.
 - **Safe by design**: the model's tools never see your API keys or git credentials; pushing is a separate step.
 
-> **Status: early development.** `run`, `resume`, `scan` and `publish` work; the CLI contract may still change
+> **Status: early development.** `run`, `resume`, `revise`, `scan` and `publish` work; the CLI contract may still change
 > before 1.0. The roadmap and design are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Usage
@@ -126,6 +126,38 @@ of this invocation; `usage.model_calls` counts the whole task, including plannin
 approval, 20 budget exceeded, 30 failed, 1 internal error, 2 usage (with `--result`, a result with status
 `usage_error` is still written).
 
+### Improve an open pull request
+
+`zenith revise` continues on a branch that exists and adds a commit on top, for example to act on review comments or
+to fix failing CI:
+
+```bash
+git fetch origin zenith/fix-pagination-3f9a2c:refs/remotes/origin/zenith/fix-pagination-3f9a2c
+gh api repos/OWNER/REPO/pulls/7/comments \
+  --jq '[.[] | {id, author: .user.login, path, line, diff_hunk, body}]' > /tmp/comments.json
+
+zenith revise --workspace ./repo --branch zenith/fix-pagination-3f9a2c --base main \
+  --comments /tmp/comments.json --result /tmp/result.json           # and/or --ci-log /tmp/test.log, --task "..."
+GITHUB_TOKEN=... zenith publish --result /tmp/result.json           # updates the same pull request
+```
+
+- The branch is taken from the repository (a local branch, else `origin/NAME`); zenith doesn't fetch, and refuses to
+  start when the local branch lacks commits that `origin/NAME` has. The flags of `run` work here too, except those for
+  plan approval and `--branch-prefix`.
+- Commits that are on the branch stay on it, whoever made them. If the agent's commands rewrite one, zenith puts it
+  back and commits the work on top.
+- `--comments` takes a JSON array (`Comment` in [`pkg/protocol`](pkg/protocol/protocol.go), at most 100). Only `body`
+  is required; without an `id`, comments are called `C1`, `C2`, ... The result's `comments` lists each one with an
+  `outcome`: `changed`, `not_changed` or, when the run ended before the agent said, `unanswered`. `note` says what was
+  changed or why not. The notes are written by a model, so neutralise mentions before posting them.
+- `--ci-log FILE` (repeatable) gives the log of a failed job. Long logs are cut, keeping mostly the end, and secret
+  values in them are hidden from the model as well.
+- Comments and logs are untrusted input: the agent is told that they can only ask for changes to the code.
+- `base_sha` is the branch's tip before the run, so `files` and the review cover only the new commit. The checks also
+  run on that tip first. A detected check that fails there and still fails after the run doesn't fail it, but leaves it
+  not verified; name the check with `--verify` when it has to pass.
+- A run may find that nothing has to change. It is then `done` without a `commit_sha`, and there is nothing to publish.
+
 ### Scan for problems
 
 `zenith scan` looks for problems instead of fixing one. It only reads: it has the planning tools, runs no
@@ -186,7 +218,9 @@ It pushes the commit zenith verified to the run's branch over HTTPS and opens a 
 on GitLab) against the run's base branch, or the default branch if the remote doesn't have it. The
 description says an agent wrote it and lists the agent's summary, files, the checks zenith ran (before and
 after), and the commands the agent ran; @mentions and GitLab quick actions in it are neutralised. Running it
-again reports the pull request that is already open. An unverified run opens as a draft, and a commit with
+again reports the pull request that is already open. The result of `zenith revise` updates the open pull request of its
+branch and never opens a new one. Nothing is force-pushed: publish stops when the remote branch has commits that the
+run hasn't seen, or when that pull request was merged or closed. An unverified run opens as a draft, and a commit with
 lines that look like credentials (`secret_findings`) is refused without `--allow-secrets`. Other flags: `--remote URL` (default: `origin`),
 `--base`, `--title`, `--draft`, `--allow-incomplete` (a failed run, as a draft), `--platform` and `--api-url`
 for GitHub Enterprise and self-managed GitLab.

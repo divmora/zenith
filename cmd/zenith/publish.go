@@ -28,6 +28,10 @@ HTTPS, then opens a pull request against the run's base branch if the
 remote has it, else the repository's default branch. If a pull request for
 the branch is already open, it is reported and nothing new is created.
 
+The result of zenith revise updates the open pull request of its branch.
+Nothing is ever force-pushed: publish stops when the remote branch has commits
+the run has not seen, or when that pull request is no longer open.
+
 The token comes only from the environment:
   GitHub: ZENITH_GITHUB_TOKEN, GITHUB_TOKEN or GH_TOKEN (needs contents and pull-requests write)
   GitLab: ZENITH_GITLAB_TOKEN or GITLAB_TOKEN (api and write_repository scopes)

@@ -8,7 +8,9 @@
 //     stop with awaiting_approval;
 //   - resume with approval: continue the checkpoint in the execute phase;
 //   - resume with feedback: continue planning and propose a revised plan;
-//   - scan: explore read-only and report findings (scan.go).
+//   - scan: explore read-only and report findings (scan.go);
+//   - revise: execute on a branch that exists, with review comments and
+//     CI logs as extra input (revise.go).
 package harness
 
 import (
@@ -140,6 +142,10 @@ type Config struct {
 	// resuming is ignored.
 	Scan *ScanConfig
 
+	// Revise, when set, continues the existing branch Branch instead of
+	// creating one.
+	Revise *ReviseConfig
+
 	// Emit receives every event (in order, from one goroutine). Optional.
 	Emit func(protocol.Event)
 	// OnDelta receives streaming text while the model replies. When nil,
@@ -181,6 +187,14 @@ type runner struct {
 	// branch was given explicitly.
 	branchPrefix string
 	result       protocol.Result
+	// startBranch ("" = detached at startSHA) is what the user's checkout
+	// goes back to.
+	startBranch, startSHA string
+	// newLocal: the existing branch was only on the remote, so the local
+	// one is zenith's.
+	newLocal bool
+	// logRedactor hides secrets in CI logs, also when redact is off.
+	logRedactor *secrets.Redactor
 	// commitSubject is the subject the agent gave finish, if any.
 	commitSubject string
 	// branchSlug is the name the agent gave finish for the branch.
@@ -267,8 +281,11 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 		if strings.TrimSpace(cfg.Task) == "" {
 			cfg.Task = scanTask(cfg.Persona)
 		}
-		cfg.Resume, cfg.PlanFirst, cfg.Worktree, cfg.Review = nil, false, false, nil
+		cfg.Resume, cfg.PlanFirst, cfg.Worktree, cfg.Review, cfg.Revise = nil, false, false, nil, nil
 		cfg.MaxFixAttempts, cfg.MaxFixSteps = 0, 0
+	}
+	if cfg.Revise != nil && strings.TrimSpace(cfg.Task) == "" {
+		cfg.Task = reviseTask(cfg.Revise)
 	}
 	if cfg.Review != nil {
 		rc := *cfg.Review
@@ -303,6 +320,10 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 	if !cfg.NoRedact {
 		r.redact = secrets.NewRedactor()
 	}
+	r.logRedactor = r.redact
+	if r.logRedactor == nil {
+		r.logRedactor = secrets.NewRedactor()
+	}
 	r.git = r.repo
 	r.setupContext()
 	r.result = protocol.Result{
@@ -316,6 +337,16 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 	}
 	if rc := cfg.Review; rc != nil {
 		r.result.Limits.MaxReviewTokens, r.result.Limits.MaxReviewRounds = rc.MaxTokens, rc.MaxRounds
+	}
+	if rc := cfg.Revise; rc != nil {
+		r.result.Revision = true
+		for _, c := range rc.Comments {
+			r.result.Comments = append(r.result.Comments, protocol.HandledComment{
+				ID: c.ID, Author: c.Author, Path: c.Path, Line: c.Line, Outcome: protocol.CommentUnanswered})
+		}
+		if len(rc.Comments) > 0 {
+			r.cfg.Tools = cfg.Tools.With(tools.FinishRevisionTool(r.recordComments))
+		}
 	}
 	setup := r.setup
 	if cfg.Scan != nil {
@@ -347,7 +378,7 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
-	set := cfg.Tools
+	set := r.cfg.Tools
 	switch r.phase {
 	case protocol.PhasePlan:
 		set = cfg.PlanTools
@@ -393,6 +424,7 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 		// kept on the branch; the status and commit message say whether
 		// it is complete and verified.
 		endErr = r.commit(fctx)
+		r.settleComments()
 		if endErr == nil {
 			r.afterCommit(fctx)
 		}
@@ -450,7 +482,12 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 		return nil, nil, fmt.Errorf("the repository has no commits yet: %w", err)
 	}
 	base := head
-	if cp != nil {
+	switch {
+	case cfg.Revise != nil:
+		if base, err = r.setupRevise(ctx); err != nil {
+			return nil, nil, err
+		}
+	case cp != nil:
 		base = cp.BaseSHA
 	}
 	var warnings []string
@@ -479,12 +516,17 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 	if cp != nil {
 		r.result.BaseBranch = cp.BaseBranch
 	}
+	r.startBranch, r.startSHA = r.result.BaseBranch, base
+	if cfg.Revise != nil {
+		r.startSHA = head
+		r.result.BaseBranch = strings.TrimSpace(cfg.Revise.Base)
+	}
 
 	r.branch, r.branchPrefix = pickBranch(cfg, cp)
 	if _, err := r.repo.Run(ctx, "check-ref-format", "--branch", r.branch); err != nil {
 		return nil, nil, fmt.Errorf("invalid branch name %q", r.branch)
 	}
-	if !planning {
+	if !planning && cfg.Revise == nil {
 		if _, err := r.repo.Run(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+r.branch); err == nil {
 			return nil, nil, fmt.Errorf("branch %s already exists", r.branch)
 		}
@@ -493,8 +535,14 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 	if r.guard, err = r.repo.Snapshot(ctx); err != nil {
 		return nil, nil, fmt.Errorf("snapshot git config: %w", err)
 	}
-	if cfg.Worktree {
+	switch {
+	case cfg.Worktree:
 		if err := r.addWorktree(ctx, base, planning); err != nil {
+			return nil, nil, err
+		}
+	case cfg.Revise != nil:
+		// Now, so that the guidance files and checks below are the branch's.
+		if err := r.checkoutRevised(ctx); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -513,6 +561,8 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 		llm.DropBoundReasoning(req.Messages)
 	}
 	switch {
+	case cfg.Revise != nil:
+		req.Messages = []llm.Message{{Role: llm.User, Text: r.revisePrompt(ctx)}}
 	case cp == nil && !planning:
 		req.Messages = []llm.Message{{Role: llm.User, Text: prompt.Task(cfg.Task)}}
 	case cp == nil:
@@ -538,7 +588,7 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 	default:
 		r.checks = verify.Detect(r.cfg.ToolEnv.WS.Root)
 	}
-	if !cfg.Worktree {
+	if !cfg.Worktree && cfg.Revise == nil {
 		if _, err := r.git.Run(ctx, "switch", "--quiet", "--create", r.branch); err != nil {
 			return nil, nil, fmt.Errorf("create branch %s: %w", r.branch, err)
 		}
@@ -573,10 +623,13 @@ func (r *runner) addWorktree(ctx context.Context, base string, planning bool) er
 		return err
 	}
 	args := []string{"worktree", "add", "--quiet"}
-	if planning {
+	switch {
+	case planning:
 		args = append(args, "--detach", dir, base)
-	} else {
-		args = append(args, "-b", r.branch, dir, base)
+	case r.cfg.Revise != nil && !r.newLocal:
+		args = append(args, dir, r.branch)
+	default:
+		args = append(args, "--no-track", "-b", r.branch, dir, base)
 	}
 	if _, err := r.repo.Run(ctx, args...); err != nil {
 		return fmt.Errorf("create worktree: %w", err)
@@ -938,6 +991,11 @@ func (r *runner) stopCtx(parent context.Context) {
 // commit stages everything and commits it on the run's branch. The model
 // may also have committed on its own; files are reported against the base.
 func (r *runner) commit(ctx context.Context) error {
+	if r.cfg.Revise != nil {
+		if err := r.keepHistory(ctx); err != nil {
+			return fmt.Errorf("commit failed: %w", err)
+		}
+	}
 	r.renameBranch(ctx)
 	if _, err := r.git.Run(ctx, append([]string{"add", "--all", "--", "."}, artefactExcludes...)...); err != nil {
 		return fmt.Errorf("commit failed: %w", err)

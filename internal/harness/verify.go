@@ -38,7 +38,11 @@ func (r *runner) runBaseline(ctx context.Context, req *llm.Request) bool {
 	}
 	if report := verify.Report(checks); report != "" {
 		last := &req.Messages[len(req.Messages)-1]
-		last.Text += prompt.BaselineFailing(report)
+		note := prompt.BaselineFailing
+		if r.cfg.Revise != nil {
+			note = prompt.ReviseBaselineFailing
+		}
+		last.Text += note(report)
 	}
 	return true
 }
