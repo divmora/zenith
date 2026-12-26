@@ -59,7 +59,7 @@ func section(b *strings.Builder, tag, text string) {
 }
 
 // tagRE finds text that looks like one of the tags around untrusted input.
-var tagRE = regexp.MustCompile(`(?i)<(\s*/?\s*(?:task|branch_commits|branch_files|review_comment|diff_context|ci_log)\b)`)
+var tagRE = regexp.MustCompile(`(?i)<(\s*/?\s*(?:task|branch_commits|branch_files|review_comment|diff_context|ci_log|baseline_failures)\b)`)
 
 // untag keeps untrusted text from closing (or opening) the tags around it.
 func untag(s string) string { return tagRE.ReplaceAllString(s, "&lt;$1") }
@@ -96,6 +96,9 @@ func CILog(name, text string) string {
 // ReviseBaselineFailing is BaselineFailing for an existing branch, whose
 // own changes may be what broke the checks.
 func ReviseBaselineFailing(report string) string {
-	return "\n\nNote: zenith ran the project's checks on the branch before you started, and these already fail:\n\n<baseline_failures>\n" + report +
-		"\n</baseline_failures>\n\nFix them when they are what the task, a comment or a CI log is about, or when the pull request's own changes broke them. Otherwise leave them; zenith will only hold you to checks that passed before."
+	var b strings.Builder
+	b.WriteString("\n\nNote: zenith ran the project's checks on the branch before you started, and these already fail:")
+	section(&b, "baseline_failures", report)
+	b.WriteString("\n\nFix them when they are what the task, a comment or a CI log is about, or when the pull request's own changes broke them. Otherwise leave them; zenith will only hold you to checks that passed before.")
+	return b.String()
 }
