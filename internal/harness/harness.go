@@ -103,6 +103,9 @@ type Config struct {
 	// zenith checks again as if the agent had called finish; 0 = 15,
 	// negative = no limit.
 	MaxFixSteps int
+	// Review, when set, has the finished change reviewed in a separate
+	// conversation, which can send it back to the agent (review.go).
+	Review *ReviewConfig
 	// NoRedact turns off secret redaction in events and the result.
 	NoRedact bool
 	// CheckTimeout bounds each check command; 0 = 10 minutes.
@@ -186,6 +189,10 @@ type runner struct {
 	checks    []string         // verification commands (execute phase)
 	baseline  []protocol.Check // the checks before any change
 	fixRounds int              // verification failures sent back to the model
+	fixBase   int              // fixRounds when a review last sent the work back
+	// round names what the agent is working on after the work was sent
+	// back, such as "fix round 1"; "" before that.
+	round string
 	// requiredChecks: the checks came from --verify, so they must pass.
 	requiredChecks bool
 	roundStart     int  // r.result.Steps when the current fix round began
@@ -209,6 +216,11 @@ type runner struct {
 	guard    *gitx.Snapshot // git config and hooks at the start
 
 	book *scan.Book // the findings, when scanning
+
+	commandLog     []commandRun   // commands the agent ran with their output, for reviews
+	reviewUsage    protocol.Usage // tokens of reviews; not in usage
+	reviewCost     float64
+	reviewUnpriced bool // a model that reviewed has no price
 }
 
 // Run executes the task. Failures of the task itself (the model gave up, a
@@ -255,8 +267,16 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 		if strings.TrimSpace(cfg.Task) == "" {
 			cfg.Task = scanTask(cfg.Persona)
 		}
-		cfg.Resume, cfg.PlanFirst, cfg.Worktree = nil, false, false
+		cfg.Resume, cfg.PlanFirst, cfg.Worktree, cfg.Review = nil, false, false, nil
 		cfg.MaxFixAttempts, cfg.MaxFixSteps = 0, 0
+	}
+	if cfg.Review != nil {
+		rc := *cfg.Review
+		if rc.MaxTokens <= 0 {
+			rc.MaxTokens = defaultReviewTokens
+		}
+		rc.MaxRounds = max(rc.MaxRounds, 0)
+		cfg.Review = &rc
 	}
 	if cp := cfg.Resume; cp != nil {
 		cfg.Task = cp.Task
@@ -293,6 +313,9 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 		StartedAt: time.Now().UTC(),
 		Limits: protocol.Limits{MaxSteps: cfg.MaxSteps, MaxTokens: cfg.MaxTokens, MaxCost: max(cfg.MaxCost, 0), TimeoutS: int64(cfg.Timeout / time.Second),
 			MaxFixAttempts: cfg.MaxFixAttempts, MaxFixSteps: max(cfg.MaxFixSteps, 0), ContextTokens: r.cfg.ContextTokens, ContextSource: r.contextSource},
+	}
+	if rc := cfg.Review; rc != nil {
+		r.result.Limits.MaxReviewTokens, r.result.Limits.MaxReviewRounds = rc.MaxTokens, rc.MaxRounds
 	}
 	setup := r.setup
 	if cfg.Scan != nil {
@@ -365,6 +388,7 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 				r.result.Summary = r.stoppedSummary(fctx)
 			}
 		}
+		r.warnReview()
 		// Commit even when the run stopped early, so partial work is
 		// kept on the branch; the status and commit message say whether
 		// it is complete and verified.
@@ -628,8 +652,8 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 			// The agent has used this fix round's model calls without
 			// calling finish: check again, and count it as an attempt
 			// (issue #10).
-			r.warn(fmt.Sprintf("fix round %d used its %d model calls without finishing; checking the work as it is", r.fixRounds, r.cfg.MaxFixSteps))
-			report, again := r.verifyFinished(ctx, parent)
+			r.warn(fmt.Sprintf("%s used its %d model calls without finishing; checking the work as it is", r.round, r.cfg.MaxFixSteps))
+			report, again := r.checkFinished(ctx, parent)
 			if !again {
 				return outcome{}
 			}
@@ -688,7 +712,7 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 					r.result.Status = protocol.StatusDone
 					return outcome{}
 				}
-				if report, again := r.verifyFinished(ctx, parent); again {
+				if report, again := r.checkFinished(ctx, parent); again {
 					nudges = 0
 					req.Messages = append(req.Messages, llm.Message{Role: llm.User, Text: report})
 					continue
@@ -734,13 +758,17 @@ func (r *runner) loop(ctx, parent context.Context, req *llm.Request, set *tools.
 			r.result.Error = "the agent reported that it could not complete the task"
 			return outcome{finish: &in}
 		}
-		if report, again := r.verifyFinished(ctx, parent); again {
-			// Not done yet: replace finish's result and add the failures,
+		if report, again := r.checkFinished(ctx, parent); again {
+			// Not done yet: replace finish's result and add what is wrong,
 			// in the same user turn so roles keep alternating.
 			last := &req.Messages[len(req.Messages)-1]
+			why := "Not finished: zenith's verification failed; see below."
+			if r.result.Review != nil && r.fixRounds == r.fixBase {
+				why = "Not finished: zenith's review of the change has remarks; see below."
+			}
 			for i := range last.ToolResults {
 				if last.ToolResults[i].Name == tools.Finish {
-					last.ToolResults[i].Content = "Not finished: zenith's verification failed; see below."
+					last.ToolResults[i].Content = why
 					last.ToolResults[i].IsError = true
 				}
 			}
@@ -786,7 +814,7 @@ func (r *runner) runTools(ctx context.Context, set *tools.Set, terminal string, 
 			ID: c.ID, Name: c.Name, Output: out, IsError: isErr, DurationMS: time.Since(start).Milliseconds(),
 		}})
 		results = append(results, llm.ToolResult{CallID: c.ID, Name: c.Name, Content: out, IsError: isErr})
-		r.recordCommand(c)
+		r.recordCommand(c, out)
 		if !isErr && (c.Name == "write_file" || c.Name == "edit_file") {
 			var in struct {
 				Path string `json:"path"`
@@ -811,16 +839,24 @@ func (r *runner) runTools(ctx context.Context, set *tools.Set, terminal string, 
 // maxCommands caps the commands listed in the result (and so in a PR body).
 const maxCommands = 100
 
-// recordCommand keeps the shell commands the agent ran, for the result.
-func (r *runner) recordCommand(c llm.ToolCall) {
-	if c.Name != "run_command" || len(r.result.Commands) >= maxCommands {
+// recordCommand keeps the shell commands the agent ran, for the result and
+// (with their output) for reviews.
+func (r *runner) recordCommand(c llm.ToolCall, output string) {
+	if c.Name != "run_command" {
 		return
 	}
 	var in struct {
 		Command string `json:"command"`
 	}
-	if json.Unmarshal(c.Input, &in) == nil && strings.TrimSpace(in.Command) != "" {
-		r.result.Commands = append(r.result.Commands, strings.TrimSpace(in.Command))
+	if json.Unmarshal(c.Input, &in) != nil || strings.TrimSpace(in.Command) == "" {
+		return
+	}
+	cmd := strings.TrimSpace(in.Command)
+	if len(r.result.Commands) < maxCommands {
+		r.result.Commands = append(r.result.Commands, cmd)
+	}
+	if r.cfg.Review != nil {
+		r.commandLog = append(r.commandLog, commandRun{command: cmd, output: policy.Truncate(output, maxLoggedOutput)})
 	}
 }
 

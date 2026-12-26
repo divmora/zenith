@@ -16,7 +16,7 @@ pkg/llm/            provider-neutral chat client with tool calling + streaming:
 pkg/llm/llmtest/    scripted fake client for deterministic agent-loop tests
 pkg/protocol/       the CLI contract: JSON events, result file, exit codes (the console imports it)
 internal/harness/   the agent loop: plan/execute phases, budgets, nudges, checkpoints, branch + commit,
-                    verify-and-fix rounds (verify.go), context compaction (compact.go)
+                    verify-and-fix rounds (verify.go), the review of the change (review.go), context compaction (compact.go)
 internal/scan/      findings of `zenith scan`: checks what the model reports, copies the evidence, fingerprints,
                     recognises known findings
 internal/verify/    detects the project's check command (make test, go test, npm test, ...) and runs it
@@ -80,6 +80,13 @@ compatible. Only `pkg/` is public; everything in `internal/` is free to change.
   --max-fix-attempts rounds of --max-fix-steps calls each, then fails the run. `--verify` checks are
   required; a check that can't run (126/127) verifies nothing. `Result.Verified` is the only "it works"
   signal; never let a model's "tests pass" claim stand in for it.
+- **The review is a second opinion, not a gate.** After the checks pass, a separate read-only conversation (review.go)
+  sees the task, diff, checks, commands and summary, never the agent's conversation or the repository guidance (the change
+  may have edited it). It can send the work back `--max-review-rounds` times. It never changes the run's status: a review
+  that fails or runs out of tokens is recorded as incomplete, and open remarks stay in `Result.Review`. Sending work back
+  clears `Verified` and the final checks, because they no longer describe the work.
+- **Review tokens are counted apart.** `runner.usage` is the agent's (`--max-tokens`), `runner.reviewUsage` the review's
+  (`--max-review-tokens`). `Result.Usage` is the sum, with the review's part in `usage.review`; `--max-cost` covers both.
 - **Every commit says what was checked.** Stopped runs get checked anyway, a generated summary and an
   UNVERIFIED note; artefacts are excluded; added lines are scanned for credentials (publish refuses them).
 - **Secrets stay out of output files.** Everything emitted goes through the harness's redactor (`internal/secrets`);

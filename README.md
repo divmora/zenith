@@ -51,6 +51,27 @@ Each fix round gets `--max-fix-steps` model calls (default 15) before zenith che
 - Files in a language with no toolchain in the sandbox are listed in `uncovered_files`; the agent is told
   which toolchains exist.
 
+### Review of the change
+
+When the checks pass, zenith has the change reviewed before it commits. The reviewer starts fresh: it sees the task,
+the diff, the check results, the commands the agent ran and the agent's summary, but not the agent's conversation, and
+can only read files. It looks for bugs and unintended behaviour changes, for claims in the summary that nothing in the
+run supports (such as "faster" without a measurement), and for checks that were skipped or don't cover the change.
+
+- Remarks above `low` severity send the work back to the agent, at most `--max-review-rounds` times (default 2, 0 = only
+  report). The checks run again after each round, with their own fix attempts, and then the review.
+- The result's `review` has every remark with `resolved` true or false. Open ones are also in the warnings, the commit
+  message and the pull request. They don't change the run's status or `verified`.
+  A round of fixes can: a run that breaks the checks or reaches a limit while working on remarks ends as failed or over
+  budget. zenith starts no round with fewer than 5 model calls left.
+- `--review-model` (or `ZENITH_REVIEW_MODEL`) lets another model review; by default the run's own does.
+- `--max-review-tokens` (default 500,000) limits all reviews of a run together, on top of `--max-tokens`. The `usage`
+  totals include the review and `usage.review` is its part. `--max-cost` covers both and then needs a price for the
+  review model too. A review that hits a limit or fails is marked `incomplete`; the run is still done.
+- `--no-review` turns it off. The review flags are not saved in checkpoints, so pass them to `resume --approve`.
+
+### Commits and branches
+
 zenith commits as `Zenith <zenith@noreply.divmora.com>` unless told otherwise, e.g. to match a service account
 that push rules require. Each field is taken from the first that is set: `--commit-name` / `--commit-email`
 (author and committer), `ZENITH_COMMIT_NAME` / `ZENITH_COMMIT_EMAIL`, the checkpoint (on `resume`), then
@@ -76,6 +97,8 @@ rules require a pattern such as `^(feature|fix|ai)/`, set `--branch-prefix ai/` 
 checkpoint and left out of default worktree names. On `resume`, `--branch` replaces the checkpoint's branch, and
 a different `--branch-prefix` moves a generated branch under the new prefix, keeping its suffix.
 
+### Context, cost and output
+
 Long runs are compacted before the conversation passes 75% of the model's context window. zenith knows the window
 of common models (the smallest counts when there are fallbacks) and assumes 128,000 tokens for the rest, including
 everything on `ollama` and `openai-compatible`; `--context-tokens` overrides it. The progress header and
@@ -98,8 +121,8 @@ before a model call once it has cost that much; it needs a price for every model
 
 Progress goes to stderr; the result JSON to stdout (or `--result FILE`); `--events FILE` writes one JSON event
 per line (`--events-level summary` leaves out tool and check output). Secret values are replaced with
-`[REDACTED]` in events and the result (`--no-redact` to keep them). `steps` counts the model calls of this
-invocation; `usage.model_calls` counts the whole task, including planning. Exit codes: 0 done, 10 awaiting
+`[REDACTED]` in events and the result (`--no-redact` to keep them). `steps` counts the agent's model calls
+of this invocation; `usage.model_calls` counts the whole task, including planning and reviews. Exit codes: 0 done, 10 awaiting
 approval, 20 budget exceeded, 30 failed, 1 internal error, 2 usage (with `--result`, a result with status
 `usage_error` is still written).
 

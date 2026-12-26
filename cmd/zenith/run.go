@@ -41,6 +41,8 @@ plan; zenith saves --checkpoint and exits 10. Continue with zenith resume.
 
 Output: progress for humans on stderr; the result JSON on stdout (or in
 --result). With --events, a JSON event per line (use "-" for stdout).
+When the checks pass, a separate review looks for bugs, claims in the summary
+that nothing supports and gaps in the checks; --no-review turns it off.
 With --price, usage also reports the cost; --max-cost limits it.
 Exit codes: 0 done, 10 awaiting plan approval, 20 budget exceeded,
 30 task failed, 1 internal error, 2 invalid usage.
@@ -70,6 +72,9 @@ type runFlags struct {
 	noRedact                         bool
 	eventsLevel                      string
 	checkTimeout                     time.Duration
+	noReview                         bool
+	reviewModel                      string
+	maxReviewTokens, maxReviewRounds int
 	verbose                          bool
 	passEnv                          string
 	commitName, commitEmail          string
@@ -113,6 +118,10 @@ func commonFlags(fs *flag.FlagSet, f *runFlags) {
 	fs.BoolVar(&f.noVerify, "no-verify", false, "don't run checks after the agent finishes")
 	fs.IntVar(&f.maxFixAttempts, "max-fix-attempts", 3, "times failing checks go back to the agent to fix (0 = report only)")
 	fs.IntVar(&f.maxFixSteps, "max-fix-steps", 15, "model calls one fix round may use before zenith checks again and counts the attempt (0 = no limit)")
+	fs.BoolVar(&f.noReview, "no-review", false, "don't review the finished change in a separate conversation")
+	fs.StringVar(&f.reviewModel, "review-model", "", "provider:model that reviews the change, comma-separated for fallbacks (env ZENITH_REVIEW_MODEL; default: the run's model)")
+	fs.IntVar(&f.maxReviewTokens, "max-review-tokens", 500_000, "maximum input+output tokens of all reviews together, on top of --max-tokens")
+	fs.IntVar(&f.maxReviewRounds, "max-review-rounds", 2, "times review remarks go back to the agent (0 = report only)")
 	fs.BoolVar(&f.noRedact, "no-redact", false, "keep secret values in events and the result (by default they are replaced with [REDACTED])")
 	fs.DurationVar(&f.checkTimeout, "check-timeout", 10*time.Minute, "timeout for each check command")
 	fs.StringVar(&f.commitName, "commit-name", "", "author and committer name of zenith's commit (env ZENITH_COMMIT_NAME, then GIT_AUTHOR_NAME / GIT_COMMITTER_NAME; default Zenith)")
@@ -315,15 +324,6 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 	}
 	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
 
-	var cfgs []llm.ModelConfig
-	for _, spec := range strings.Split(f.model, ",") {
-		cfg, err := llm.ParseSpec(spec)
-		if err != nil {
-			return f.fail(stderr, "%v", err)
-		}
-		cfg.Region = os.Getenv("AWS_REGION")
-		cfgs = append(cfgs, cfg)
-	}
 	prices, err := parsePrices(os.Getenv("ZENITH_PRICES"), f.prices)
 	if err != nil {
 		return f.fail(stderr, "%v", err)
@@ -331,7 +331,11 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 	if f.maxCost < 0 {
 		return f.fail(stderr, "--max-cost must not be negative")
 	}
-	model, err := llm.NewChain(cfgs, logger)
+	model, err := newModel(f.model, logger)
+	if err != nil {
+		return f.fail(stderr, "%v", err)
+	}
+	review, err := reviewConfig(f, os.Getenv, logger)
 	if err != nil {
 		return f.fail(stderr, "%v", err)
 	}
@@ -394,6 +398,7 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 		NoVerify:       f.noVerify,
 		MaxFixAttempts: fixAttempts(f.maxFixAttempts),
 		MaxFixSteps:    fixSteps(f.maxFixSteps),
+		Review:         review,
 		NoRedact:       f.noRedact,
 		CheckTimeout:   f.checkTimeout,
 		ContextTokens:  f.contextTokens,
@@ -449,7 +454,41 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 	return res.Status.ExitCode()
 }
 
-// multiFlag collects a repeatable string flag.
+// newModel builds the client for a comma-separated list of model specs.
+func newModel(specs string, logger *slog.Logger) (llm.Client, error) {
+	var cfgs []llm.ModelConfig
+	for _, spec := range strings.Split(specs, ",") {
+		cfg, err := llm.ParseSpec(spec)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Region = os.Getenv("AWS_REGION")
+		cfgs = append(cfgs, cfg)
+	}
+	return llm.NewChain(cfgs, logger)
+}
+
+// reviewConfig reads the review flags; nil means no review.
+func reviewConfig(f runFlags, getenv func(string) string, logger *slog.Logger) (*harness.ReviewConfig, error) {
+	if f.noReview || f.scan != nil {
+		return nil, nil
+	}
+	if f.maxReviewTokens <= 0 {
+		return nil, errors.New("--max-review-tokens must be positive; use --no-review to turn the review off")
+	}
+	rc := &harness.ReviewConfig{MaxTokens: f.maxReviewTokens, MaxRounds: f.maxReviewRounds}
+	spec := firstTrimmed(f.reviewModel, getenv("ZENITH_REVIEW_MODEL"))
+	if spec == "" {
+		return rc, nil
+	}
+	model, err := newModel(spec, logger)
+	if err != nil {
+		return nil, fmt.Errorf("review model: %w", err)
+	}
+	rc.Model, rc.ModelSpec = model, spec
+	return rc, nil
+}
+
 // optFlag is a string flag that knows whether it was given, so "" can
 // mean "none" rather than "default".
 type optFlag struct {
@@ -505,6 +544,7 @@ func parsePrices(env string, flags []string) (map[string]llm.Price, error) {
 	return out, nil
 }
 
+// multiFlag collects a repeatable string flag.
 type multiFlag []string
 
 func (m *multiFlag) String() string     { return strings.Join(*m, "; ") }

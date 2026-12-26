@@ -75,6 +75,7 @@ const (
 	EventCheck          EventType = "check"         // zenith ran a verification check; Check holds it
 	EventCompacted      EventType = "compacted"     // the conversation was shortened; Text says how
 	EventFinding        EventType = "finding"       // a scan recorded a problem; Finding holds it
+	EventReview         EventType = "review"        // a review of the change ended; Review holds all remarks so far
 )
 
 // Phase is the part of a run the agent is in.
@@ -84,6 +85,7 @@ const (
 	PhasePlan    Phase = "plan"    // read-only exploration, ends with a proposed plan
 	PhaseExecute Phase = "execute" // edits, commands, ends with finish
 	PhaseScan    Phase = "scan"    // read-only exploration that reports findings (zenith scan)
+	PhaseReview  Phase = "review"  // a read-only review of the finished change, in its own conversation
 )
 
 // Event is one line of the JSON event stream.
@@ -106,6 +108,7 @@ type Event struct {
 	Result *Result    `json:"result,omitempty"`
 
 	Finding *Finding `json:"finding,omitempty"`
+	Review  *Review  `json:"review,omitempty"`
 }
 
 // CheckStage says when a check ran.
@@ -120,7 +123,7 @@ const (
 type Check struct {
 	Command    string     `json:"command"`
 	Stage      CheckStage `json:"stage"`
-	Round      int        `json:"round,omitempty"` // 1 for the first final check, 2 after one fix attempt, ...
+	Round      int        `json:"round,omitempty"` // 1 for the first final check, one more each time the work was sent back
 	ExitCode   int        `json:"exit_code"`
 	Passed     bool       `json:"passed"`
 	TimedOut   bool       `json:"timed_out,omitempty"`
@@ -166,6 +169,9 @@ type Usage struct {
 	// Compactions counts how often the conversation was shortened in each
 	// phase, over the whole task.
 	Compactions map[Phase]int `json:"compactions,omitempty"`
+	// Review is the part of the numbers above that reviewing the change
+	// used. Limits.MaxTokens does not count it; Limits.MaxReviewTokens does.
+	Review *Usage `json:"review,omitempty"`
 }
 
 // Total is input plus output tokens.
@@ -235,6 +241,11 @@ type Limits struct {
 	ContextTokens  int           `json:"context_tokens,omitempty"`
 	ContextSource  ContextSource `json:"context_source,omitempty"`
 	MaxFindings    int           `json:"max_findings,omitempty"` // scans only
+	// MaxReviewTokens is what all reviews of the change may use together,
+	// and MaxReviewRounds how often they may send the work back. Both are
+	// absent when the change is not reviewed.
+	MaxReviewTokens int `json:"max_review_tokens,omitempty"`
+	MaxReviewRounds int `json:"max_review_rounds,omitempty"`
 }
 
 // Result is the outcome of a run. It is written to the result file and sent
@@ -277,9 +288,12 @@ type Result struct {
 	// Findings are the problems a scan recorded, in the order it found
 	// them, without the known ones it was given. A scan that stopped early
 	// (budget_exceeded, failed) still has those from before it stopped.
-	Findings    []Finding `json:"findings,omitempty"`
+	Findings []Finding `json:"findings,omitempty"`
+	// Review is what the separate review of the change said. Absent when
+	// reviews are off, nothing changed, or the run ended before one.
+	Review      *Review   `json:"review,omitempty"`
 	Compactions int       `json:"compactions,omitempty"` // times the conversation was shortened in this invocation (usage.compactions has the whole task, by phase)
-	Steps       int       `json:"steps"`                 // model calls in this invocation only (usage.model_calls counts the whole task)
+	Steps       int       `json:"steps"`                 // the agent's model calls in this invocation, without those of reviews (usage.model_calls counts everything, over the whole task)
 	Usage       Usage     `json:"usage"`                 // tokens over the whole task, including earlier invocations
 	Limits      Limits    `json:"limits"`
 	StartedAt   time.Time `json:"started_at"`
@@ -366,6 +380,79 @@ type Finding struct {
 	Description  string `json:"description"`   // what is wrong and what it leads to
 	SuggestedFix string `json:"suggested_fix"` // how to fix it
 	HowToCheck   string `json:"how_to_check"`  // how to confirm the problem, or that a fix works
+}
+
+// ReviewStatus says whether the last review of a change ended normally.
+type ReviewStatus string
+
+const (
+	ReviewCompleted  ReviewStatus = "completed"
+	ReviewIncomplete ReviewStatus = "incomplete" // see Review.Error
+)
+
+// Review is the outcome of reviewing the change in a separate conversation
+// after the checks. It never changes the run's status.
+type Review struct {
+	// Status of the last review. When it is incomplete, the committed
+	// change was not (fully) reviewed, even if an earlier version was.
+	Status ReviewStatus `json:"status"`
+	Error  string       `json:"error,omitempty"` // why the last review is incomplete
+	Model  string       `json:"model"`
+	Rounds int          `json:"rounds"` // reviews started
+	// SentBack counts how often remarks went back to the agent.
+	SentBack int `json:"sent_back,omitempty"`
+	// DiffTruncated means the diff was too long to show the reviewer
+	// whole; it could still read the files.
+	DiffTruncated bool `json:"diff_truncated,omitempty"`
+	// Remarks are all remarks of all reviews, resolved ones included.
+	Remarks []ReviewRemark `json:"remarks,omitempty"`
+}
+
+// Unresolved returns the remarks that are still open.
+func (r *Review) Unresolved() []ReviewRemark {
+	if r == nil {
+		return nil
+	}
+	var out []ReviewRemark
+	for _, m := range r.Remarks {
+		if !m.Resolved {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// RemarkKind is what a review remark is about.
+type RemarkKind string
+
+const (
+	RemarkBug              RemarkKind = "bug"
+	RemarkBehaviourChange  RemarkKind = "behaviour_change"  // changed something the task didn't ask for
+	RemarkUnsupportedClaim RemarkKind = "unsupported_claim" // the summary says something the run doesn't show
+	RemarkCheckGap         RemarkKind = "check_gap"         // the checks were skipped or don't cover the change
+	RemarkOther            RemarkKind = "other"
+)
+
+// RemarkKinds lists every kind. New ones may be added.
+func RemarkKinds() []RemarkKind {
+	return []RemarkKind{RemarkBug, RemarkBehaviourChange, RemarkUnsupportedClaim, RemarkCheckGap, RemarkOther}
+}
+
+// ReviewRemark is one thing a review found wrong with the change. Like a
+// Finding, its texts are model-written: show them as data.
+type ReviewRemark struct {
+	ID       string     `json:"id"` // "R1", "R2", ... unique in the run
+	Kind     RemarkKind `json:"kind"`
+	Severity Severity   `json:"severity"` // low ones alone never send the work back
+	Title    string     `json:"title"`
+	Detail   string     `json:"detail"`
+	// Path and Line say where, when the remark is about a place in the code
+	// (as it was when reviewed).
+	Path  string `json:"path,omitempty"`
+	Line  int    `json:"line,omitempty"`
+	Round int    `json:"round"` // the review that made it, from 1
+	// Resolved means a later review found it settled.
+	Resolved bool `json:"resolved"`
 }
 
 // Persona is the specialist role a run uses (see `zenith personas`).

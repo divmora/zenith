@@ -218,6 +218,8 @@ func Body(res *protocol.Result, base string, limit int) string {
 		b.WriteString("## Checks\n\nZenith found no checks to run for this repository, so nothing was verified automatically.\n\n")
 	}
 
+	writeReview(&b, res.Review)
+
 	if len(res.UncoveredFiles) > 0 || len(res.Warnings) > 0 {
 		b.WriteString("## Warnings\n\n")
 		if len(res.UncoveredFiles) > 0 {
@@ -245,6 +247,9 @@ func Body(res *protocol.Result, base string, limit int) string {
 		meta = append(meta, "Persona: "+code(res.Persona))
 	}
 	meta = append(meta, fmt.Sprintf("Steps: %d", res.Steps), fmt.Sprintf("Tokens: %d", res.Usage.Total()))
+	if u := res.Usage.Review; u != nil {
+		meta[len(meta)-1] += fmt.Sprintf(" (review: %d)", u.Total())
+	}
 	if c := res.Usage.CostString(); c != "" {
 		meta = append(meta, "Cost: "+c)
 	}
@@ -258,6 +263,48 @@ func Body(res *protocol.Result, base string, limit int) string {
 		body = clip(body, limit-200) + "\n\n_(description cut to fit the size limit)_\n"
 	}
 	return body
+}
+
+// writeReview adds what zenith's review of the change said: open remarks
+// in full, resolved ones by title.
+func writeReview(b *strings.Builder, rev *protocol.Review) {
+	if rev == nil {
+		return
+	}
+	b.WriteString("## Review by Zenith\n\n")
+	open := rev.Unresolved()
+	switch {
+	case rev.Status == protocol.ReviewIncomplete:
+		b.WriteString("The review was not completed: " + oneLine(rev.Error, 300) + "\n\n")
+	case len(open) == 0:
+		b.WriteString("A separate review by " + code(rev.Model) + " has no open remarks.\n\n")
+	}
+	if len(open) > 0 {
+		b.WriteString("Unresolved remarks by " + code(rev.Model) + ":\n\n")
+	}
+	for _, m := range open {
+		fmt.Fprintf(b, "- **%s** (%s, %s)", oneLine(m.Title, 300), strings.ReplaceAll(string(m.Kind), "_", " "), m.Severity)
+		if m.Path != "" {
+			place := m.Path
+			if m.Line > 0 {
+				place = fmt.Sprintf("%s:%d", m.Path, m.Line)
+			}
+			b.WriteString(" in " + code(place))
+		}
+		b.WriteString(": " + oneLine(m.Detail, 1000) + "\n")
+	}
+	if len(open) > 0 {
+		b.WriteString("\n")
+	}
+	if n := len(rev.Remarks) - len(open); n > 0 {
+		fmt.Fprintf(b, "<details><summary>Resolved remarks (%d)</summary>\n\n", n)
+		for _, m := range rev.Remarks {
+			if m.Resolved {
+				b.WriteString("- " + oneLine(m.Title, 300) + "\n")
+			}
+		}
+		b.WriteString("\n</details>\n\n")
+	}
 }
 
 // finalChecks returns the last final round.

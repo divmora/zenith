@@ -21,6 +21,7 @@ type progress struct {
 	streamed   bool // text for the current step was already printed as deltas
 	midLine    bool
 	reasoning  bool
+	reviewing  bool // the start of the current review was printed
 	// Reasoning stream state: thinkWrote is set once a word was printed
 	// after "(thinking)", thinkSpace while whitespace is pending.
 	thinkWrote bool
@@ -105,6 +106,10 @@ func (p *progress) event(e protocol.Event) {
 		p.printf("  context   %d tokens (%s)\n\n", e.Task.ContextTokens, contextSource(e.Task.ContextSource))
 	case protocol.EventModelCallStart:
 		p.streamed, p.reasoning = false, false
+		if e.Phase == protocol.PhaseReview && !p.reviewing {
+			p.reviewing = true
+			p.printf("\n── reviewing the change ──\n")
+		}
 	case protocol.EventAssistantText:
 		if !p.streamed {
 			p.printf("%s\n", e.Text)
@@ -139,6 +144,9 @@ func (p *progress) event(e protocol.Event) {
 	case protocol.EventFinding:
 		f := e.Finding
 		p.printf("! %s (%s, %s confidence) %s:%d: %s\n", f.Severity, f.Category, f.Confidence, f.Path, f.StartLine, f.Title)
+	case protocol.EventReview:
+		p.reviewing = false
+		p.review(e.Review)
 	case protocol.EventCompacted:
 		p.printf("(context compacted: %s)\n", e.Text)
 	case protocol.EventWarning:
@@ -160,6 +168,13 @@ func (p *progress) event(e protocol.Event) {
 			cost = ", " + c
 		}
 		p.printf("\n%s after %d step(s), %d tokens (%d cached)%s\n", status, r.Steps, r.Usage.Total(), r.Usage.CachedInputTokens, cost)
+		if u := r.Usage.Review; u != nil {
+			cost := ""
+			if c := u.CostString(); c != "" {
+				cost = ", " + c
+			}
+			p.printf("  of which the review: %d tokens%s\n", u.Total(), cost)
+		}
 		if r.Error != "" {
 			p.printf("  %s\n", r.Error)
 		}
@@ -186,6 +201,29 @@ func (p *progress) event(e protocol.Event) {
 			p.printf("\nCheckpoint saved to %s. Next:\n  zenith resume --checkpoint %s --approve\n  zenith resume --checkpoint %s --feedback \"...\"\n", r.Checkpoint, r.Checkpoint, r.Checkpoint)
 		}
 	}
+}
+
+// review prints what a review said: its open remarks.
+func (p *progress) review(r *protocol.Review) {
+	open := r.Unresolved()
+	switch {
+	case r.Status == protocol.ReviewIncomplete:
+		p.printf("✗ review not completed: %s\n", r.Error)
+	case len(open) == 0:
+		p.printf("✓ review: no open remarks\n")
+	}
+	for _, m := range open {
+		place := ""
+		if m.Path != "" {
+			place = m.Path
+			if m.Line > 0 {
+				place = fmt.Sprintf("%s:%d", m.Path, m.Line)
+			}
+			place += ": "
+		}
+		p.printf("! %s %s (%s) %s%s\n", m.ID, m.Severity, m.Kind, place, m.Title)
+	}
+	p.printf("─────────────────────────\n")
 }
 
 // contextSource says where the context window came from.

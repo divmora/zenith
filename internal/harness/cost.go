@@ -63,7 +63,7 @@ func (r *runner) setupCost(cp *protocol.Checkpoint) error {
 	}
 	if r.cfg.MaxCost > 0 {
 		var missing []string
-		for _, spec := range r.modelSpecs() {
+		for _, spec := range append(r.modelSpecs(), r.reviewSpecs()...) {
 			if _, ok := r.price(spec); !ok {
 				missing = append(missing, spec)
 			}
@@ -82,11 +82,23 @@ func (r *runner) setupCost(cp *protocol.Checkpoint) error {
 
 // modelSpecs are the configured models, in provider:model form.
 func (r *runner) modelSpecs() []string {
-	if strings.TrimSpace(r.cfg.ModelSpec) == "" {
-		return []string{r.cfg.Model.Name()}
+	return splitSpecs(r.cfg.ModelSpec, r.cfg.Model)
+}
+
+// reviewSpecs are the models that only review the change, if any.
+func (r *runner) reviewSpecs() []string {
+	if rc := r.cfg.Review; rc != nil && rc.Model != nil {
+		return splitSpecs(rc.ModelSpec, rc.Model)
+	}
+	return nil
+}
+
+func splitSpecs(spec string, client llm.Client) []string {
+	if strings.TrimSpace(spec) == "" {
+		return []string{client.Name()}
 	}
 	var out []string
-	for _, s := range strings.Split(r.cfg.ModelSpec, ",") {
+	for _, s := range strings.Split(spec, ",") {
 		out = append(out, specName(s))
 	}
 	return out
@@ -101,17 +113,32 @@ func specName(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// addUsage records one model call: totals, the answering model's share
-// and its cost, then emits a usage event.
+// addUsage records one of the agent's model calls: totals, the answering
+// model's share and its cost, then emits a usage event.
 func (r *runner) addUsage(resp *llm.Response) {
-	u := resp.Usage
-	r.usage.InputTokens += u.InputTokens
-	r.usage.OutputTokens += u.OutputTokens
-	r.usage.CachedInputTokens += u.CachedInputTokens
-	r.usage.CacheWriteTokens += u.CacheWriteTokens
-	r.usage.ModelCalls++
+	r.countUsage(&r.usage, resp, firstNonEmpty(resp.Client, r.cfg.Model.Name()))
+}
 
-	model := firstNonEmpty(resp.Client, r.cfg.Model.Name())
+// addReviewUsage records a model call of a review. It is kept apart from
+// the agent's usage, which --max-tokens limits; usageSnapshot adds both up.
+func (r *runner) addReviewUsage(resp *llm.Response, client llm.Client) {
+	model := firstNonEmpty(resp.Client, client.Name())
+	if p, ok := r.price(model); ok {
+		r.reviewCost += p.Cost(resp.Usage)
+	} else {
+		r.reviewUnpriced = true
+	}
+	r.countUsage(&r.reviewUsage, resp, model)
+}
+
+func (r *runner) countUsage(total *protocol.Usage, resp *llm.Response, model string) {
+	u := resp.Usage
+	total.InputTokens += u.InputTokens
+	total.OutputTokens += u.OutputTokens
+	total.CachedInputTokens += u.CachedInputTokens
+	total.CacheWriteTokens += u.CacheWriteTokens
+	total.ModelCalls++
+
 	m := r.modelUsage(model)
 	m.InputTokens += u.InputTokens
 	m.OutputTokens += u.OutputTokens
@@ -159,15 +186,21 @@ func (r *runner) cost() (float64, bool) {
 	return total, true
 }
 
-// overCost stops the run when --max-cost is reached.
-func (r *runner) overCost() bool {
+// costReached reports whether the task has cost --max-cost.
+func (r *runner) costReached() bool {
 	if r.cfg.MaxCost <= 0 {
 		return false
 	}
 	c, ok := r.cost()
-	if !ok || c < r.cfg.MaxCost {
+	return ok && c >= r.cfg.MaxCost
+}
+
+// overCost stops the run when --max-cost is reached.
+func (r *runner) overCost() bool {
+	if !r.costReached() {
 		return false
 	}
+	c, _ := r.cost()
 	r.stop(protocol.StatusBudgetExceeded, fmt.Sprintf("cost limit reached (%s of %s %s)",
 		formatCost(c), formatCost(r.cfg.MaxCost), r.currency))
 	return true
@@ -182,6 +215,18 @@ func formatCost(c float64) string {
 func (r *runner) usageSnapshot(byModel bool) protocol.Usage {
 	u := r.usage
 	u.Cost, u.Currency, u.Models = nil, "", nil
+	if rv := r.reviewUsage; rv.ModelCalls > 0 {
+		u.InputTokens += rv.InputTokens
+		u.OutputTokens += rv.OutputTokens
+		u.CachedInputTokens += rv.CachedInputTokens
+		u.CacheWriteTokens += rv.CacheWriteTokens
+		u.ModelCalls += rv.ModelCalls
+		if !r.reviewUnpriced {
+			c := roundCost(r.reviewCost)
+			rv.Cost, rv.Currency = &c, r.currency
+		}
+		u.Review = &rv
+	}
 	u.Compactions = maps.Clone(u.Compactions)
 	if c, ok := r.cost(); ok {
 		c = roundCost(c)

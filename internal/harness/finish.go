@@ -63,6 +63,9 @@ func (r *runner) commitNotes() []string {
 	case !*r.result.Verified:
 		notes = append(notes, "UNVERIFIED: zenith's checks did not all pass on this commit (see the result file).")
 	}
+	if open := r.result.Review.Unresolved(); len(open) > 0 {
+		notes = append(notes, fmt.Sprintf("Unresolved: zenith's review left %d remark(s) open (see the result file).", len(open)))
+	}
 	if len(r.result.SecretFindings) > 0 {
 		notes = append(notes, fmt.Sprintf("WARNING: %d added line(s) look like credentials.", len(r.result.SecretFindings)))
 	}
@@ -242,6 +245,7 @@ func (r *runner) redactEvent(e protocol.Event) protocol.Event {
 		f := r.redactFinding(*e.Finding)
 		e.Finding = &f
 	}
+	e.Review = r.redactReview(e.Review)
 	return e
 }
 
@@ -260,6 +264,7 @@ func (r *runner) redactResult() {
 	for i := range res.Checks {
 		res.Checks[i].Output = r.redact.Redact(res.Checks[i].Output)
 	}
+	res.Review = r.redactReview(res.Review)
 	for i := range res.Findings {
 		// Again: a value may have been seen only after it was recorded.
 		res.Findings[i] = r.redactFinding(res.Findings[i])

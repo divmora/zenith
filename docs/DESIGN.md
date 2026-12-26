@@ -56,11 +56,11 @@ zenith version
 ```
 
 - **Inputs**: flags, plus `ZENITH_*` env vars; secrets (API keys, git tokens) come **only** from env vars.
-- **Limits**: `--max-steps`, `--max-tokens`, `--max-cost` (with per-model `--price`), `--timeout`.
+- **Limits**: `--max-steps`, `--max-tokens`, `--max-cost` (with per-model `--price`), `--timeout`; `--max-review-tokens` for the review.
 - **Output**: newline-delimited JSON events (versioned schema in `pkg/protocol`) on stdout or a file;
   human-readable progress on stderr.
   Events: `task_started`, `phase_changed`, `assistant_text`, `tool_call`, `tool_result`, `plan_proposed`,
-  `check_result`, `diff`, `usage`, `task_finished`.
+  `check_result`, `review`, `diff`, `usage`, `task_finished`.
 - **Result file**: final status, branch name, commit SHA, PR title/body draft, summary, usage, cost.
 - **Exit codes**: `0` done · `10` awaiting approval · `20` budget exceeded · `30` task failed · `1` internal error.
 
@@ -73,11 +73,14 @@ zenith version
 
 ## 5. Harness
 
-Phases: `plan` (read-only) → [`awaiting_approval`] → `execute` → `verify` → `finish`.
+Phases: `plan` (read-only) → [`awaiting_approval`] → `execute` → `verify` → `review` → `finish`.
 
 - **Loop**: model → tool calls (run in parallel only when all of them are read-only) → results → repeat until `finish` or a limit.
 - **Verify**: detect the project's checks (Makefile targets, `go test`, `npm test`, linters, or a `.zenith.yml`
   override) and run them; on failure, feed the output back to the model, with a capped number of fix attempts.
+- **Review** (optional, on by default): a separate read-only conversation reviews the task, diff, checks, commands and
+  summary; remarks go back to the agent a capped number of times and end up in the result. Own token limit and,
+  if wanted, own model. It never fails a run.
 - **Context compaction**: when near the window, summarise old turns and truncate large tool outputs
   (full output stays in the event log).
 - **Budgets** are checked before every model call; on hitting one, the harness checkpoints and exits `20`.

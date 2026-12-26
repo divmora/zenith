@@ -131,3 +131,46 @@ func TestPushProxy(t *testing.T) {
 		t.Errorf("push with a bad proxy URL = %v", err)
 	}
 }
+
+func TestDiffWorktree(t *testing.T) {
+	dir := t.TempDir()
+	g := Git{Dir: dir}
+	ctx := context.Background()
+	put := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must := func(args ...string) string {
+		t.Helper()
+		out, err := g.Run(ctx, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	must("init", "-q", "-b", "main")
+	put("old.txt", "old\n")
+	must("add", ".")
+	must("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+	base := must("rev-parse", "HEAD")
+	put("old.txt", "changed\n")
+	put("né w.txt", "new\n")
+	put("skip.log", "noise\n")
+	before := must("status", "--porcelain")
+
+	diff, files, err := g.DiffWorktree(ctx, base, ":(exclude,glob)**/*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 || files[1] != "old.txt" && files[0] != "old.txt" {
+		t.Errorf("files = %q", files)
+	}
+	if !strings.Contains(diff, "+changed") || !strings.Contains(diff, "+new") || strings.Contains(diff, "noise") {
+		t.Errorf("diff:\n%s", diff)
+	}
+	if after := must("status", "--porcelain"); after != before {
+		t.Errorf("the index changed:\n%s\nwas:\n%s", after, before)
+	}
+}

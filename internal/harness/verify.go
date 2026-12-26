@@ -43,6 +43,27 @@ func (r *runner) runBaseline(ctx context.Context, req *llm.Request) bool {
 	return true
 }
 
+// checkFinished runs the checks after the agent says it is done and, when
+// they are fine, has the change reviewed. Either can send the work back:
+// it then returns the message for the model and again=true.
+func (r *runner) checkFinished(ctx, parent context.Context) (report string, again bool) {
+	report, again = r.verifyFinished(ctx, parent)
+	if again || r.result.Status != protocol.StatusDone || r.cfg.Review == nil {
+		return report, again
+	}
+	return r.reviewFinished(ctx, parent)
+}
+
+// checkRound numbers the final checks: one more each time the work was
+// sent back, by a failing check or a review.
+func (r *runner) checkRound() int {
+	n := r.fixRounds + 1
+	if r.result.Review != nil {
+		n += r.result.Review.SentBack
+	}
+	return n
+}
+
 // verifyFinished runs the checks after the agent says it is done, and sets
 // the final status. When failures remain that the agent should fix and fix
 // attempts are left, it returns the message for the model and again=true;
@@ -52,7 +73,7 @@ func (r *runner) verifyFinished(ctx, parent context.Context) (report string, aga
 		r.result.Status = protocol.StatusDone
 		return "", false
 	}
-	checks, err := verify.Run(ctx, r.cfg.ToolEnv, r.checks, r.requiredChecks, protocol.CheckFinal, r.fixRounds+1, r.cfg.CheckTimeout)
+	checks, err := verify.Run(ctx, r.cfg.ToolEnv, r.checks, r.requiredChecks, protocol.CheckFinal, r.checkRound(), r.cfg.CheckTimeout)
 	v := verify.Judge(r.baseline, checks)
 	r.recordFinal(checks, v)
 	if err != nil {
@@ -80,10 +101,13 @@ func (r *runner) verifyFinished(ctx, parent context.Context) (report string, aga
 		}
 		return "", false
 	}
-	if r.fixRounds < r.cfg.MaxFixAttempts {
+	// Work a review sent back gets its own fix attempts.
+	attempts := r.fixRounds - r.fixBase
+	if attempts < r.cfg.MaxFixAttempts {
 		r.fixRounds++
+		r.round = fmt.Sprintf("fix round %d", r.fixRounds)
 		r.roundStart = r.result.Steps
-		return prompt.VerifyFailed(verify.Report(checks), r.fixRounds, r.cfg.MaxFixAttempts), true
+		return prompt.VerifyFailed(verify.Report(checks), attempts+1, r.cfg.MaxFixAttempts), true
 	}
 	var failed []string
 	for _, c := range checks {
@@ -91,7 +115,7 @@ func (r *runner) verifyFinished(ctx, parent context.Context) (report string, aga
 			failed = append(failed, c.Command)
 		}
 	}
-	r.stop(protocol.StatusFailed, fmt.Sprintf("verification failed after %d fix attempt(s): %s", r.fixRounds, strings.Join(failed, "; ")))
+	r.stop(protocol.StatusFailed, fmt.Sprintf("verification failed after %d fix attempt(s): %s", attempts, strings.Join(failed, "; ")))
 	return "", false
 }
 
@@ -106,10 +130,11 @@ func (r *runner) recordFinal(checks []protocol.Check, v verify.Verdict) {
 	r.finalChecked = true
 }
 
-// fixRoundOver reports whether the current fix round has used its share
-// of model calls without the agent calling finish again (issue #10).
+// fixRoundOver reports whether the current round (after failing checks or a
+// review) has used its share of model calls without the agent calling
+// finish again (issue #10).
 func (r *runner) fixRoundOver() bool {
-	return r.fixRounds > 0 && r.cfg.MaxFixSteps > 0 && r.result.Steps-r.roundStart >= r.cfg.MaxFixSteps
+	return r.round != "" && r.cfg.MaxFixSteps > 0 && r.result.Steps-r.roundStart >= r.cfg.MaxFixSteps
 }
 
 // checkStopped runs the checks on work left by a run that stopped early
@@ -129,7 +154,7 @@ func (r *runner) checkStopped(parent context.Context) {
 	timeout := min(r.cfg.CheckTimeout, 5*time.Minute)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout*time.Duration(len(r.checks))+time.Minute)
 	defer cancel()
-	checks, err := verify.Run(ctx, r.cfg.ToolEnv, r.checks, r.requiredChecks, protocol.CheckFinal, r.fixRounds+1, timeout)
+	checks, err := verify.Run(ctx, r.cfg.ToolEnv, r.checks, r.requiredChecks, protocol.CheckFinal, r.checkRound(), timeout)
 	if err != nil && len(checks) == 0 {
 		r.warn("could not run the checks on the unfinished work: " + err.Error())
 		return
