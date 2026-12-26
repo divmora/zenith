@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/divmora/zenith/compare/v0.4.2...v0.5.0) (2026-12-26)
+
+
+### Features
+
+* add zenith scan, which reports problems as findings ([#66](https://github.com/divmora/zenith/issues/66)) ([a4be31a](https://github.com/divmora/zenith/commit/a4be31aac8b2beb52c42fd041e1866659048ff47)), refs [#63](https://github.com/divmora/zenith/issues/63)
+* review the change in a separate pass before finishing ([#71](https://github.com/divmora/zenith/issues/71)) ([8b1b180](https://github.com/divmora/zenith/commit/8b1b180c2a4d193706cdbeec6f54d6f58b191dc0))
+
 ## [0.4.2](https://github.com/divmora/zenith/compare/v0.4.1...v0.4.2) (2026-12-25)
 
 
