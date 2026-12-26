@@ -62,6 +62,8 @@ run supports (such as "faster" without a measurement), and for checks that were 
   report). The checks run again after each round, with their own fix attempts, and then the review.
 - The result's `review` has every remark with `resolved` true or false. Open ones are also in the warnings, the commit
   message and the pull request. They don't change the run's status or `verified`.
+  A round of fixes can: a run that breaks the checks or reaches a limit while working on remarks ends as failed or over
+  budget. zenith starts no round with fewer than 5 model calls left.
 - `--review-model` (or `ZENITH_REVIEW_MODEL`) lets another model review; by default the run's own does.
 - `--max-review-tokens` (default 500,000) limits all reviews of a run together, on top of `--max-tokens`. The `usage`
   totals include the review and `usage.review` is its part. `--max-cost` covers both and then needs a price for the
