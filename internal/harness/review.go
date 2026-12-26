@@ -53,6 +53,7 @@ const (
 	maxReviewCheck    = 10_000
 	maxReviewCommands = 30_000
 	maxLoggedOutput   = 2_000
+	maxReviewLogs     = 15_000
 )
 
 // commandRun is a command the agent ran and (the start and end of) what
@@ -274,6 +275,11 @@ func (r *runner) reviewInput(ctx context.Context) (prompt.ReviewInput, error) {
 		if !slices.ContainsFunc(r.commandLog, func(c commandRun) bool { return measureRE.MatchString(c.command) }) {
 			in.UnmeasuredClaim = claim
 		}
+	}
+	if r.cfg.Revise != nil {
+		in.Revision = true
+		in.Comments, in.Answers = r.shownComments(), r.commentReport()
+		in.Logs = r.shownLogs(maxReviewLogs)
 	}
 	if rev := r.result.Review; rev != nil {
 		in.Earlier = remarkList(rev.Unresolved())

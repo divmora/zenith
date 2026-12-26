@@ -83,7 +83,8 @@ type runFlags struct {
 	prices                           multiFlag
 	priceCurrency                    string
 	maxCost                          float64
-	scan                             *harness.ScanConfig // zenith scan
+	scan                             *harness.ScanConfig   // zenith scan
+	revise                           *harness.ReviseConfig // zenith revise
 }
 
 // baseFlags registers the flags run, resume and scan share: where to work,
@@ -107,9 +108,14 @@ func baseFlags(fs *flag.FlagSet, f *runFlags) {
 
 // commonFlags registers the flags run and resume share.
 func commonFlags(fs *flag.FlagSet, f *runFlags) {
-	baseFlags(fs, f)
+	workFlags(fs, f)
 	fs.StringVar(&f.branch, "branch", "", "branch to create (default <branch-prefix><slug>-<random>, the slug saying what the change does; on resume, overrides the checkpoint's branch)")
 	fs.StringVar(&f.branchPrefix, "branch-prefix", "", "prefix of generated branch names, e.g. ai/ (env ZENITH_BRANCH_PREFIX; on resume, the checkpoint's; default zenith/)")
+}
+
+// workFlags registers the flags of every command that changes code.
+func workFlags(fs *flag.FlagSet, f *runFlags) {
+	baseFlags(fs, f)
 	fs.BoolVar(&f.allowDirty, "allow-dirty", false, "start even if the work tree has uncommitted changes (they are committed with the result)")
 	fs.BoolVar(&f.worktree, "worktree", false, "work in a new git worktree; your checkout (branch, uncommitted changes) is not touched")
 	fs.StringVar(&f.worktreeDir, "worktree-dir", "", "where to create the worktree (default: user cache dir, zenith/worktrees/...)")
@@ -417,6 +423,7 @@ func execute(f runFlags, task string, cp *protocol.Checkpoint, stdout, stderr io
 		AllowDirty:     f.allowDirty,
 		Logger:         logger,
 		Scan:           f.scan,
+		Revise:         f.revise,
 		Emit: func(e protocol.Event) {
 			for _, s := range sinks {
 				s(e)
