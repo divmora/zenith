@@ -6,9 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/divmora/zenith/internal/prompt"
+	"github.com/divmora/zenith/internal/tools"
 	"github.com/divmora/zenith/pkg/llm"
 	"github.com/divmora/zenith/pkg/llm/llmtest"
 	"github.com/divmora/zenith/pkg/protocol"
@@ -54,54 +57,79 @@ func (s *signingModel) Chat(ctx context.Context, req *llm.Request, h llm.EventHa
 	return resp, nil
 }
 
+// TestSignedReasoningAcrossPlanApproval: reasoning signed while planning is
+// kept when nothing before it changed, and removed otherwise (issues #56, #69).
 func TestSignedReasoningAcrossPlanApproval(t *testing.T) {
-	dir := repo(t)
-	var events []protocol.Event
-	run := func(mod func(*Config), steps ...llmtest.Step) (*protocol.Result, *signingModel) {
-		t.Helper()
-		model := &signingModel{Client: llmtest.New(steps...)}
-		cfg := config(t, dir, model, &events)
-		mod(&cfg)
-		res, err := Run(context.Background(), cfg)
-		if err != nil {
-			t.Fatal(err)
+	for name, tc := range map[string]struct {
+		mod  func(t *testing.T, dir string, c *Config)
+		keep bool
+	}{
+		"same sandbox": {func(*testing.T, string, *Config) {}, true},
+		"other system prompt": {func(t *testing.T, dir string, c *Config) {
+			if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("Use tabs.\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			c.AllowDirty = true
+		}, false},
+		"other tools": {func(_ *testing.T, _ string, c *Config) {
+			c.Tools = tools.NewSet(tools.ReadFile(), tools.WriteFile(), tools.FinishTool())
+		}, false},
+		"other model": {func(_ *testing.T, _ string, c *Config) {
+			c.Model.(*signingModel).Client.(*llmtest.Client).ModelName = "fake:other"
+		}, false},
+		"older checkpoint": {func(_ *testing.T, _ string, c *Config) { c.Resume.PrefixHash = "" }, false},
+	} {
+		for _, approve := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/approve=%v", name, approve), func(t *testing.T) {
+				dir := repo(t)
+				var events []protocol.Event
+				run := func(mod func(*Config), steps ...llmtest.Step) (*protocol.Result, []llm.Request) {
+					t.Helper()
+					client := llmtest.New(steps...)
+					cfg := config(t, dir, &signingModel{Client: client}, &events)
+					mod(&cfg)
+					res, err := Run(context.Background(), cfg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return res, client.Requests()
+				}
+				read := func() llmtest.Step { return llmtest.Call("r", "read_file", map[string]any{"path": "README.md"}) }
+
+				cpPath := filepath.Join(t.TempDir(), "cp.json")
+				res, _ := run(func(c *Config) { c.PlanFirst, c.CheckpointPath = true, cpPath }, read(), propose("v1"))
+				if res.Status != protocol.StatusAwaitingApproval {
+					t.Fatalf("plan: %+v", res)
+				}
+				cp, err := LoadCheckpoint(cpPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(cp.Messages[1].Reasoning) == 0 {
+					t.Fatal("the checkpoint should hold signed reasoning")
+				}
+
+				steps := []llmtest.Step{read(), propose("v2")}
+				want := protocol.StatusAwaitingApproval
+				if approve {
+					steps = []llmtest.Step{llmtest.Call("w", "write_file", map[string]any{"path": "calc.txt", "content": "x\n"}), finish("Done.", true)}
+					want = protocol.StatusDone
+				}
+				res, reqs := run(func(c *Config) {
+					c.Resume, c.Approve, c.CheckpointPath = cp, approve, cpPath
+					if !approve {
+						c.Feedback = "Smaller."
+					}
+					tc.mod(t, dir, c)
+				}, steps...)
+				if res.Status != want {
+					t.Fatalf("resume: %+v", res)
+				}
+				if kept := len(reqs[0].Messages[1].Reasoning) > 0; kept != tc.keep {
+					t.Errorf("reasoning from planning sent back = %v, want %v", kept, tc.keep)
+				}
+			})
 		}
-		if model.replayed == 0 {
-			t.Error("reasoning from the same conversation should be sent back")
-		}
-		return res, model
-	}
-	read := func() llmtest.Step { return llmtest.Call("r", "read_file", map[string]any{"path": "README.md"}) }
-
-	cpPath := t.TempDir() + "/cp.json"
-	res, _ := run(func(c *Config) { c.PlanFirst = true; c.CheckpointPath = cpPath }, read(), propose("v1"))
-	if res.Status != protocol.StatusAwaitingApproval {
-		t.Fatalf("plan: %+v", res)
-	}
-
-	// Feedback, in a sandbox whose system prompt differs.
-	cp, err := LoadCheckpoint(cpPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cp.Messages[1].Reasoning) == 0 {
-		t.Fatal("the checkpoint should hold signed reasoning")
-	}
-	res, _ = run(func(c *Config) {
-		c.Resume, c.Feedback, c.CheckpointPath = cp, "Smaller.", cpPath
-		c.Persona = &protocol.Persona{Name: "other", Title: "Other", Instructions: "Be brief."}
-	}, read(), propose("v2"))
-	if res.Status != protocol.StatusAwaitingApproval || res.Plan != "v2" {
-		t.Fatalf("feedback: %+v", res)
-	}
-
-	if cp, err = LoadCheckpoint(cpPath); err != nil {
-		t.Fatal(err)
-	}
-	res, _ = run(func(c *Config) { c.Resume, c.Approve = cp, true },
-		llmtest.Call("w", "write_file", map[string]any{"path": "calc.txt", "content": "x\n"}), finish("Done.", true))
-	if res.Status != protocol.StatusDone || res.CommitSHA == "" {
-		t.Fatalf("approve: %+v", res)
 	}
 }
 

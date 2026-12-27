@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -228,7 +229,7 @@ func ProposePlanTool() Tool {
 	return Tool{
 		Def: llm.Tool{
 			Name: ProposePlan,
-			Description: "Submit your implementation plan for human review. Call this once you understand the code well enough. " +
+			Description: "Submit your implementation plan for human review. Only for the planning phase: call it once you understand the code well enough. " +
 				"The plan should list the files you will change or add and what changes, how you will verify it (which tests or commands), " +
 				"and any assumptions or open questions. Nothing is changed until the plan is approved.",
 			InputSchema: schema(map[string]any{
@@ -257,8 +258,40 @@ type PlanInput struct {
 	BranchSlug string `json:"branch_slug,omitempty"`
 }
 
-// Planning returns the tools for the planning phase: read-only exploration
-// plus propose_plan. Nothing here can change the workspace.
-func Planning() *Set {
-	return NewSet(ReadFile(), ListFiles(), Grep(), ProposePlanTool())
+// Refusals of tools that are offered in both phases of a planned task but
+// belong to the other one.
+const (
+	refusedPlanning = "%s is refused during the planning phase; nothing was run or changed. " +
+		"Explore with the read-only tools and call propose_plan; it works once the plan is approved."
+	refusedExecuting = "%s is refused: the plan is already approved. Implement it and call finish when done."
+)
+
+// ForPlanning splits s, the tools for executing a task, into the sets for a
+// task whose plan is approved first. Both offer exactly the same definitions
+// in the same order, because the tools are part of the prompt that providers
+// cache: a list that changed on approval would make the first call after it
+// pay for the whole planning conversation again (issue #69).
+//
+// What a phase may do is therefore enforced here, not by what the model is
+// offered. The plan set runs only read-only tools and propose_plan; every
+// other tool, and finish, returns an error without running. The execute set
+// refuses propose_plan.
+func (s *Set) ForPlanning() (plan, execute *Set) {
+	all := s.With(ProposePlanTool())
+	plan = all.refusing(refusedPlanning, func(t Tool) bool { return !t.ReadOnly || t.Def.Name == Finish })
+	execute = all.refusing(refusedExecuting, func(t Tool) bool { return t.Def.Name == ProposePlan })
+	return plan, execute
+}
+
+// refusing returns a copy of the set in which the tools that refuse selects
+// never run: a call returns msg (a format for the tool's name) as an error.
+func (s *Set) refusing(msg string, refuse func(Tool) bool) *Set {
+	ts := slices.Clone(s.tools)
+	for i, t := range ts {
+		if refuse(t) {
+			err := fmt.Errorf(msg, t.Def.Name)
+			ts[i].Run = func(context.Context, *Env, json.RawMessage) (string, error) { return "", err }
+		}
+	}
+	return NewSet(ts...)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -67,11 +68,6 @@ func TestPlanFirstStopsForApproval(t *testing.T) {
 	}
 	if gitRun(t, dir, "status", "--porcelain") != "" {
 		t.Error("planning changed the work tree")
-	}
-	for _, d := range model.Requests()[0].Tools {
-		if tool, _ := tools.Planning().Get(d.Name); !tool.ReadOnly {
-			t.Errorf("plan request offered %s", d.Name)
-		}
 	}
 	if !strings.Contains(model.Requests()[0].Messages[0].Text, "Planning phase") {
 		t.Errorf("first message should explain the planning phase")
@@ -183,12 +179,8 @@ func TestResumeWithFeedbackRevisesPlan(t *testing.T) {
 		if !strings.Contains(last.Text, "<feedback>\nSmaller, please.\n</feedback>") {
 			return nil, errors.New("feedback missing")
 		}
-		for _, d := range req.Tools {
-			if d.Name == "write_file" || d.Name == "run_command" {
-				return nil, errors.New("feedback round must stay read-only")
-			}
-		}
 		return &llm.Response{Message: llm.Message{ToolCalls: []llm.ToolCall{
+			{ID: "w", Name: "write_file", Input: []byte(`{"path":"sneaky.txt","content":"x"}`)},
 			{ID: "p2", Name: "propose_plan", Input: []byte(`{"plan":"v2: one small change"}`)},
 		}}}, nil
 	}})
@@ -210,6 +202,9 @@ func TestResumeWithFeedbackRevisesPlan(t *testing.T) {
 	}
 	if gitRun(t, dir, "rev-parse", "--abbrev-ref", "HEAD") != "main" {
 		t.Error("feedback round must not create the branch")
+	}
+	if gitRun(t, dir, "status", "--porcelain") != "" {
+		t.Error("feedback round must stay read-only")
 	}
 }
 
@@ -301,5 +296,106 @@ func TestPersonaCarriedThroughPlanAndResume(t *testing.T) {
 	}
 	if subject := gitRun(t, dir, "log", "-1", "--format=%s", res.CommitSHA); !strings.HasPrefix(subject, "zenith(sentinel): ") {
 		t.Errorf("commit subject = %q", subject)
+	}
+}
+
+// TestPlanningRefusesOtherTools: the plan phase offers every tool, so that the
+// tool list stays the same after approval, but runs only the read-only ones.
+func TestPlanningRefusesOtherTools(t *testing.T) {
+	dir := repo(t)
+	outside := filepath.Join(t.TempDir(), "ran")
+	calls := []llm.ToolCall{
+		{ID: "w", Name: "write_file", Input: []byte(`{"path":"sneaky.txt","content":"x"}`)},
+		{ID: "e", Name: "edit_file", Input: []byte(`{"path":"README.md","old_string":"a","new_string":"b"}`)},
+		{ID: "c", Name: "run_command", Input: []byte(`{"command":"touch ` + outside + `"}`)},
+		{ID: "f", Name: "finish", Input: []byte(`{"summary":"Done.","success":true}`)},
+		{ID: "r", Name: "read_file", Input: []byte(`{"path":"README.md"}`)},
+	}
+	model := llmtest.New(llmtest.Step{Response: &llm.Response{Message: llm.Message{ToolCalls: calls}}}, propose("the plan"))
+	var events []protocol.Event
+	cfg := config(t, dir, model, &events)
+	cfg.PlanFirst, cfg.CheckpointPath = true, filepath.Join(t.TempDir(), "cp.json")
+	res, err := Run(context.Background(), cfg)
+	if err != nil || res.Status != protocol.StatusAwaitingApproval || res.Plan != "the plan" {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	offered := map[string]bool{}
+	for _, d := range model.Requests()[0].Tools {
+		offered[d.Name] = true
+	}
+	msgs := model.Requests()[1].Messages
+	for i, tr := range msgs[len(msgs)-1].ToolResults {
+		if !offered[calls[i].Name] {
+			t.Errorf("%s is not offered while planning", calls[i].Name)
+		}
+		refused := tr.IsError && strings.Contains(tr.Content, "refused during the planning phase")
+		if want := calls[i].Name != "read_file"; refused != want {
+			t.Errorf("%s: refused = %v, want %v (%s)", calls[i].Name, refused, want, tr.Content)
+		}
+	}
+	if _, err := os.Stat(outside); err == nil {
+		t.Error("a command ran during planning")
+	}
+	if gitRun(t, dir, "status", "--porcelain") != "" {
+		t.Error("planning changed the work tree")
+	}
+	if len(res.Commands) != 0 {
+		t.Errorf("refused commands are listed as run: %q", res.Commands)
+	}
+}
+
+// TestApprovalKeepsPromptPrefix: what the provider cached while planning is
+// exactly what the first call after approval (or feedback) starts with (issue #69).
+func TestApprovalKeepsPromptPrefix(t *testing.T) {
+	for name, mod := range map[string]func(*Config){
+		"approve":  func(c *Config) { c.Approve = true },
+		"feedback": func(c *Config) { c.Feedback = "Smaller." },
+		"worktree": func(c *Config) { c.Approve, c.Worktree, c.WorktreeDir = true, true, filepath.Join(t.TempDir(), "wt") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := repo(t)
+			var events []protocol.Event
+			// The input has characters that Go's JSON encoder escapes.
+			grep := llmtest.Call("g", "grep", map[string]any{})
+			grep.Response.Message.ToolCalls[0].Input = []byte(`{"pattern":"a<b && c>d"}`)
+			plan := &signingModel{Client: llmtest.New(grep, propose("v1"))}
+			cfg := config(t, dir, plan, &events)
+			cfg.PlanFirst, cfg.CheckpointPath = true, filepath.Join(t.TempDir(), "cp.json")
+			if _, err := Run(context.Background(), cfg); err != nil {
+				t.Fatal(err)
+			}
+			cp, err := LoadCheckpoint(cfg.CheckpointPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			next := &signingModel{Client: llmtest.New(propose("v2"), finish("Done.", true))}
+			cp2 := cfg.CheckpointPath
+			cfg = config(t, dir, next, &events)
+			cfg.Resume, cfg.CheckpointPath = cp, cp2
+			mod(&cfg)
+			res, err := Run(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]protocol.Status{true: protocol.StatusDone, false: protocol.StatusAwaitingApproval}[cfg.Approve]; res.Status != want {
+				t.Fatalf("status = %s, want %s: %s", res.Status, want, res.Error)
+			}
+
+			before := plan.Client.(*llmtest.Client).Requests()
+			last, first := before[len(before)-1], next.Client.(*llmtest.Client).Requests()[0]
+			if first.System != last.System {
+				t.Error("the system prompt changed")
+			}
+			if !reflect.DeepEqual(first.Tools, last.Tools) {
+				t.Error("the tools changed")
+			}
+			if len(first.Messages) <= len(last.Messages) || !reflect.DeepEqual(first.Messages[:len(last.Messages)], last.Messages) {
+				t.Errorf("the conversation changed:\n%+v\n%+v", last.Messages, first.Messages)
+			}
+			if next.replayed == 0 {
+				t.Error("signed reasoning should be sent back")
+			}
+		})
 	}
 }

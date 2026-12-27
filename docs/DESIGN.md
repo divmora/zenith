@@ -67,7 +67,7 @@ zenith version
 
 ### Plan approval across sandboxes
 
-1. `run --approve-plan` → the **plan phase** uses read-only tools only → `propose_plan` → write a checkpoint → exit `10`.
+1. `run --approve-plan` → the **plan phase** runs read-only tools only (the others are offered, so the prompt cache survives the approval, but refused) → `propose_plan` → write a checkpoint → exit `10`.
 2. The human approves or gives feedback (CLI now, console later).
 3. `resume` in a **fresh sandbox** at the same base commit. Nothing was edited during planning, so the
    checkpoint only needs the conversation, the plan, and the base SHA. Sandboxes never sit idle waiting for a human.

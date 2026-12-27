@@ -96,16 +96,16 @@ const Continue = "Your last reply was cut off by the output token limit. Continu
 // TaskPlanFirst is the first user message when a plan must be approved
 // before any change.
 func TaskPlanFirst(task string) string {
-	return Task(task) + "\n\nPlanning phase: before changing anything, explore the code with the read-only tools you have now " +
+	return Task(task) + "\n\nPlanning phase: before changing anything, explore the code with the read-only tools " +
 		"(read_file, list_files, grep) and then call propose_plan with your implementation plan. " +
-		"A human will review it. Editing and command tools become available only after the plan is approved. " +
+		"A human will review it. The editing and command tools (write_file, edit_file, run_command) are listed, but zenith refuses them until the plan is approved. " +
 		"Do not call finish in this phase."
 }
 
 // Approved continues a run after the plan was approved, with optional
 // reviewer notes (small corrections that don't need another plan round).
 func Approved(notes string) string {
-	msg := "The plan is approved. You now have the editing and command tools. Implement the plan, verify it with the project's own build and tests, and call finish when done. If you must deviate from the plan, say so in your summary."
+	msg := "The plan is approved. The planning phase is over, and the editing and command tools now work. Implement the plan, verify it with the project's own build and tests, and call finish when done. If you must deviate from the plan, say so in your summary."
 	if notes = strings.TrimSpace(notes); notes != "" {
 		msg += "\n\nThe reviewer added these notes; they take precedence over the plan where they differ:\n<notes>\n" + notes + "\n</notes>"
 	}
@@ -115,7 +115,7 @@ func Approved(notes string) string {
 // Feedback continues planning after a reviewer asked for changes.
 func Feedback(feedback string) string {
 	return "The reviewer has not approved the plan yet. Their feedback:\n\n<feedback>\n" + strings.TrimSpace(feedback) +
-		"\n</feedback>\n\nRevise the plan to address it (explore more if you need to; you still have only read-only tools) and call propose_plan again."
+		"\n</feedback>\n\nRevise the plan to address it (explore more if you need to; only the read-only tools work until the plan is approved) and call propose_plan again."
 }
 
 // NudgePlan is sent when the model stops planning without proposing a plan.

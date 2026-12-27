@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -219,22 +220,37 @@ func TestCapped(t *testing.T) {
 	}
 }
 
-func TestPlanningSetIsReadOnly(t *testing.T) {
-	s := Planning()
-	for _, d := range s.Defs() {
-		tool, _ := s.Get(d.Name)
-		if !tool.ReadOnly {
-			t.Errorf("%s is in the planning set but not read-only", d.Name)
+func TestForPlanning(t *testing.T) {
+	plan, execute := Default().ForPlanning()
+	if !reflect.DeepEqual(plan.Defs(), execute.Defs()) {
+		t.Error("both phases must offer the same tools in the same order")
+	}
+	if n, want := len(plan.Defs()), len(Default().Defs())+1; n != want {
+		t.Errorf("%d tools offered, want %d", n, want)
+	}
+	// Whatever is offered, only these get past the planning set.
+	runs := map[string]bool{"read_file": true, "list_files": true, "grep": true, ProposePlan: true}
+	for _, d := range plan.Defs() {
+		out, isErr := plan.Call(context.Background(), setup(t, nil), llm.ToolCall{Name: d.Name, Input: json.RawMessage(`{}`)})
+		if refused := isErr && strings.Contains(out, "refused during the planning phase"); refused == runs[d.Name] {
+			t.Errorf("planning, %s: refused = %v (%s)", d.Name, refused, out)
 		}
 	}
-	if _, ok := s.Get("run_command"); ok {
-		t.Error("run_command must not be available while planning")
-	}
 	env := setup(t, nil)
-	if out, isErr := s.Call(context.Background(), env, llm.ToolCall{Name: "write_file", Input: json.RawMessage(`{"path":"x","content":"y"}`)}); !isErr || !strings.Contains(out, "unknown tool") {
+	if out, isErr := plan.Call(context.Background(), env, llm.ToolCall{Name: "write_file", Input: json.RawMessage(`{"path":"x","content":"y"}`)}); !isErr {
 		t.Errorf("write during planning: %q", out)
 	}
-	if out, isErr := s.Call(context.Background(), env, llm.ToolCall{Name: ProposePlan, Input: json.RawMessage(`{"plan":"1. do it"}`)}); isErr {
+	if _, err := os.Stat(filepath.Join(env.WS.Root, "x")); err == nil {
+		t.Error("planning wrote a file")
+	}
+	propose := llm.ToolCall{Name: ProposePlan, Input: json.RawMessage(`{"plan":"1. do it"}`)}
+	if out, isErr := plan.Call(context.Background(), env, propose); isErr {
 		t.Errorf("propose_plan: %q", out)
+	}
+	if out, isErr := execute.Call(context.Background(), env, propose); !isErr || !strings.Contains(out, "already approved") {
+		t.Errorf("propose_plan after approval: %q", out)
+	}
+	if out, isErr := execute.Call(context.Background(), env, llm.ToolCall{Name: "write_file", Input: json.RawMessage(`{"path":"x","content":"y"}`)}); isErr {
+		t.Errorf("write after approval: %q", out)
 	}
 }
