@@ -134,6 +134,13 @@ func (g Git) DiffWorktree(ctx context.Context, base string, pathspecs ...string)
 		if err := os.WriteFile(index, data, 0o600); err != nil {
 			return "", nil, err
 		}
+		// And its time: git compares files with it to find those that were
+		// edited right after they were staged, at the same size.
+		if fi, err := os.Stat(src); err == nil {
+			if err := os.Chtimes(index, fi.ModTime(), fi.ModTime()); err != nil {
+				return "", nil, err
+			}
+		}
 	} else if !os.IsNotExist(err) {
 		return "", nil, err
 	}

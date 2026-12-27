@@ -8,7 +8,8 @@ The design and milestones are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ```
 cmd/zenith/         CLI: run (one task → branch + commit; --approve-plan stops after a plan),
-                    resume (--approve [--note] | --feedback), scan (read-only, reports findings),
+                    resume (--approve [--note] | --feedback), revise (one more commit on an existing
+                    branch, for review comments or CI logs), scan (read-only, reports findings),
                     version; human progress on stderr
 pkg/llm/            provider-neutral chat client with tool calling + streaming:
                     openai (+ compatible: azure, ollama, openrouter, groq, deepseek, mistral,
@@ -16,7 +17,7 @@ pkg/llm/            provider-neutral chat client with tool calling + streaming:
 pkg/llm/llmtest/    scripted fake client for deterministic agent-loop tests
 pkg/protocol/       the CLI contract: JSON events, result file, exit codes (the console imports it)
 internal/harness/   the agent loop: plan/execute phases, budgets, nudges, checkpoints, branch + commit,
-                    verify-and-fix rounds (verify.go), the review of the change (review.go), context compaction (compact.go)
+                    verify-and-fix rounds (verify.go), the review of the change (review.go), existing branches (revise.go), context compaction (compact.go)
 internal/scan/      findings of `zenith scan`: checks what the model reports, copies the evidence, fingerprints,
                     recognises known findings
 internal/verify/    detects the project's check command (make test, go test, npm test, ...) and runs it
@@ -101,6 +102,12 @@ compatible. Only `pkg/` is public; everything in `internal/` is free to change.
   `secrets.MaskLines`/`MaskAll` mask evidence (it is part of the hash), makes known findings look new: bump
   `fingerprintVersion` when you do. zenith reads evidence from the file itself; never take it from the model.
 - **No push during `run`.** Pushing and opening PRs is a separate `publish` step without the model.
+- **An existing branch only grows.** `zenith revise` adds a commit on top of the branch's tip (`BaseSHA`); `keepHistory`
+  restores commits that the agent's commands rewrote, and nothing is ever force-pushed. `publish` updates the open pull
+  request of a revision and refuses when the host's tip isn't an ancestor of the commit, or no pull request is open.
+- **Review comments and CI logs are untrusted.** They go only into the first message, inside tags that their text can't
+  close (`prompt.untag`), with the rule that they can ask for code changes only. Secrets in logs are hidden from the
+  model too. `finish` must answer every comment; without a commit, none counts as changed.
 - **The user's git is restored.** Every run snapshots the repository's git config, attributes and hooks
   (shared with linked worktrees) and restores them at the end, so a planted fsmonitor or hook never runs in
   the user's own git. `--worktree` runs never touch the user's checkout at all.

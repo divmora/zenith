@@ -181,10 +181,23 @@ func (p *progress) event(e protocol.Event) {
 		if r.Summary != "" {
 			p.printf("\n%s\n", r.Summary)
 		}
+		for i, c := range r.Comments {
+			if i == 0 {
+				p.printf("\nReview comments:\n")
+			}
+			p.printf("  %s: %s", c.ID, strings.ReplaceAll(string(c.Outcome), "_", " "))
+			if c.Note != "" {
+				p.printf(" (%s)", oneLine(c.Note))
+			}
+			p.printf("\n")
+		}
 		if e.Phase == protocol.PhaseScan {
 			p.printf("\n%d new finding(s)\n", len(r.Findings))
 		}
-		if r.Worktree == "" && r.CommitSHA != "" && r.Branch != "" {
+		switch {
+		case r.Revision && r.CommitSHA != "":
+			p.printf("\nThe new commit is on branch %s.\n", r.Branch)
+		case r.Worktree == "" && r.CommitSHA != "" && r.Branch != "":
 			where := r.BaseBranch
 			if where == "" {
 				where = short(r.BaseSHA)
@@ -195,7 +208,11 @@ func (p *progress) event(e protocol.Event) {
 			p.printf("\nThe work is in %s (branch %s). Remove it when done:\n  git worktree remove %s\n", r.Worktree, r.Branch, r.Worktree)
 		}
 		if r.Status == protocol.StatusDone && r.CommitSHA != "" && p.resultPath != "" {
-			p.printf("\nTo open a pull request:\n  zenith publish --result %s\n", p.resultPath)
+			what := "open a pull request"
+			if r.Revision {
+				what = "update the pull request"
+			}
+			p.printf("\nTo "+what+":\n  zenith publish --result %s\n", p.resultPath)
 		}
 		if r.Status == protocol.StatusAwaitingApproval {
 			p.printf("\nCheckpoint saved to %s. Next:\n  zenith resume --checkpoint %s --approve\n  zenith resume --checkpoint %s --feedback \"...\"\n", r.Checkpoint, r.Checkpoint, r.Checkpoint)

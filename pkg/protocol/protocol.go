@@ -282,6 +282,13 @@ type Result struct {
 	// FilesByCommands are changed files that the agent's shell commands
 	// changed, not its file tools (formatters, generators, build output).
 	FilesByCommands []string `json:"files_by_commands,omitempty"`
+	// Revision is true for a run on a branch that already existed (zenith
+	// revise). BaseSHA is then the branch's tip before the run, and
+	// BaseBranch what it merges into, when that was given.
+	Revision bool `json:"revision,omitempty"`
+	// Comments says how each review comment given to the run was handled,
+	// in the order they were given.
+	Comments []HandledComment `json:"comments,omitempty"`
 	// SecretFindings are added lines in the commit that look like
 	// credentials. publish refuses to push them without --allow-secrets.
 	SecretFindings []SecretFinding `json:"secret_findings,omitempty"`
@@ -305,6 +312,42 @@ type SecretFinding struct {
 	Path string `json:"path"`
 	Line int    `json:"line"`
 	Rule string `json:"rule"`
+}
+
+// Comment is a review comment on a pull request, as input for a run
+// (zenith revise --comments takes an array of them).
+type Comment struct {
+	ID     string `json:"id"` // unique in the run; HandledComment refers to it
+	Author string `json:"author,omitempty"`
+	// Path and Line are what the comment is on; absent for a comment on the
+	// whole pull request.
+	Path     string `json:"path,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	DiffHunk string `json:"diff_hunk,omitempty"` // the diff up to that line
+	Body     string `json:"body"`
+}
+
+// CommentOutcome is how a run handled a review comment.
+type CommentOutcome string
+
+const (
+	CommentChanged    CommentOutcome = "changed"
+	CommentNotChanged CommentOutcome = "not_changed" // Note says why
+	// CommentUnanswered means the run ended before the agent said, or
+	// what it said it changed was not committed.
+	CommentUnanswered CommentOutcome = "unanswered"
+)
+
+// HandledComment is what became of one review comment.
+type HandledComment struct {
+	ID      string         `json:"id"`
+	Author  string         `json:"author,omitempty"`
+	Path    string         `json:"path,omitempty"`
+	Line    int            `json:"line,omitempty"`
+	Outcome CommentOutcome `json:"outcome"`
+	// Note is written by the model for the comment's author: show it as
+	// data, and neutralise mentions before posting it.
+	Note string `json:"note,omitempty"`
 }
 
 // Severity says how much a finding matters.

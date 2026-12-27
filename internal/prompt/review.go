@@ -41,6 +41,9 @@ type ReviewInput struct {
 	Commands          string // what the agent ran, with output
 	Uncovered         []string
 	UnmeasuredClaim   string // words that sound like a performance claim, when no command looks like a measurement
+	Revision          bool   // the change is on top of an open pull request
+	Comments, Logs    string // the review comments and CI logs it answers, rendered
+	Answers           string // how the agent says it handled each comment
 	Earlier           string // open remarks of earlier reviews
 }
 
@@ -61,6 +64,17 @@ func ReviewTask(in ReviewInput) string {
 	summary := in.Summary
 	if in.CommitSubject != "" {
 		summary = "Commit subject: " + in.CommitSubject + "\n\n" + summary
+	}
+	if in.Revision {
+		b.WriteString("\n\nThe change goes on top of a pull request that was already open. The diff has only what was added now, and the summary is about that.")
+	}
+	if in.Comments != "" {
+		b.WriteString("\n\nThe task includes these review comments:\n\n" + in.Comments)
+		b.WriteString("\n\nThe agent says it handled them as follows. Check that each change does what the comment asked for, and that a reason not to change anything holds. An answer that isn't true is an unsupported_claim.")
+		section("agent_answers", in.Answers)
+	}
+	if in.Logs != "" {
+		b.WriteString("\n\nThe task includes these logs of failed CI jobs. Check that the change fixes the cause and doesn't weaken a test or a check:\n\n" + in.Logs)
 	}
 	section("agent_summary", summary)
 	section("diff", in.Diff)

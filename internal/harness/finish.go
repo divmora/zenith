@@ -179,7 +179,7 @@ func trimDots(p string) string {
 }
 
 // restoreCheckout leaves the user's checkout as it was before the run
-// (issue #19): back on the base branch, with the work kept on the zenith
+// (issue #19): back on the branch it was on, with the work kept on the zenith
 // branch. A branch or worktree that got no commit is removed.
 func (r *runner) restoreCheckout(ctx context.Context) {
 	if r.worktree != "" {
@@ -189,10 +189,10 @@ func (r *runner) restoreCheckout(ctx context.Context) {
 		}
 		return
 	}
-	target := r.result.BaseBranch
+	target := r.startBranch
 	args := []string{"switch", "--quiet", target}
 	if target == "" {
-		args = []string{"switch", "--quiet", "--detach", r.result.BaseSHA}
+		args = []string{"switch", "--quiet", "--detach", r.startSHA}
 	}
 	if _, err := r.git.Run(ctx, args...); err != nil {
 		r.warn("could not switch the checkout back after the run: " + err.Error())
@@ -204,14 +204,16 @@ func (r *runner) restoreCheckout(ctx context.Context) {
 }
 
 func (r *runner) dropBranch(ctx context.Context) {
-	if r.result.Branch == "" {
+	if r.result.Branch == "" || r.cfg.Revise != nil && !r.newLocal {
 		return
 	}
 	if _, err := r.repo.Run(ctx, "branch", "--quiet", "-D", r.result.Branch); err != nil {
 		r.cfg.Logger.Warn("delete empty branch", "branch", r.result.Branch, "error", err)
 		return
 	}
-	r.result.Branch = ""
+	if r.cfg.Revise == nil {
+		r.result.Branch = ""
+	}
 }
 
 // redactEvent hides secrets in what an event carries (issue #17). The
@@ -263,6 +265,9 @@ func (r *runner) redactResult() {
 	res.Error = r.redact.Redact(res.Error)
 	for i := range res.Checks {
 		res.Checks[i].Output = r.redact.Redact(res.Checks[i].Output)
+	}
+	for i := range res.Comments {
+		res.Comments[i].Note = r.redact.Redact(res.Comments[i].Note)
 	}
 	res.Review = r.redactReview(res.Review)
 	for i := range res.Findings {

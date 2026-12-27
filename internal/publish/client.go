@@ -19,6 +19,9 @@ type PR struct {
 	Number int
 	URL    string
 	Draft  bool
+	Base   string // the branch it merges into
+	// HeadSHA is the last commit the host has for it.
+	HeadSHA string
 }
 
 // NewPR is what Create opens.
@@ -111,12 +114,18 @@ func (g *github) FindOpen(ctx context.Context, head string) (*PR, error) {
 		Number  int    `json:"number"`
 		HTMLURL string `json:"html_url"`
 		Draft   bool   `json:"draft"`
+		Head    struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 	}
 	q := url.Values{"head": {owner + ":" + head}, "state": {"open"}}
 	if err := g.api.do(ctx, "GET", g.path("/pulls?%s", q.Encode()), nil, &v); err != nil || len(v) == 0 {
 		return nil, err
 	}
-	return &PR{Number: v[0].Number, URL: v[0].HTMLURL, Draft: v[0].Draft}, nil
+	return &PR{Number: v[0].Number, URL: v[0].HTMLURL, Draft: v[0].Draft, Base: v[0].Base.Ref, HeadSHA: v[0].Head.SHA}, nil
 }
 
 func (g *github) Create(ctx context.Context, pr NewPR) (*PR, error) {
@@ -165,17 +174,30 @@ type gitlabMR struct {
 	IID    int    `json:"iid"`
 	WebURL string `json:"web_url"`
 	Draft  bool   `json:"draft"`
+	SHA    string `json:"sha"`
+	Target string `json:"target_branch"`
+	// The projects differ for a merge request from a fork.
+	SourceProject int `json:"source_project_id"`
+	TargetProject int `json:"target_project_id"`
 }
 
-func (m gitlabMR) pr() *PR { return &PR{Number: m.IID, URL: m.WebURL, Draft: m.Draft} }
+func (m gitlabMR) pr() *PR {
+	return &PR{Number: m.IID, URL: m.WebURL, Draft: m.Draft, Base: m.Target, HeadSHA: m.SHA}
+}
 
 func (g *gitlab) FindOpen(ctx context.Context, head string) (*PR, error) {
 	var v []gitlabMR
 	q := url.Values{"source_branch": {head}, "state": {"opened"}}
-	if err := g.api.do(ctx, "GET", "/projects/"+g.project+"/merge_requests?"+q.Encode(), nil, &v); err != nil || len(v) == 0 {
+	if err := g.api.do(ctx, "GET", "/projects/"+g.project+"/merge_requests?"+q.Encode(), nil, &v); err != nil {
 		return nil, err
 	}
-	return v[0].pr(), nil
+	for _, m := range v {
+		// A fork's branch can have the same name.
+		if m.SourceProject == m.TargetProject {
+			return m.pr(), nil
+		}
+	}
+	return nil, nil
 }
 
 func (g *gitlab) Create(ctx context.Context, pr NewPR) (*PR, error) {

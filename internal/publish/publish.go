@@ -58,6 +58,10 @@ type Outcome struct {
 // ErrNotPublishable means the result has nothing (yet) to publish.
 var ErrNotPublishable = errors.New("nothing to publish")
 
+// ErrBranchMoved means the remote branch has commits the run did not start
+// from. Publishing never overwrites them.
+var ErrBranchMoved = errors.New("the remote branch has commits this run has not seen")
+
 // Check reports whether res can be published.
 func Check(res *protocol.Result, allowIncomplete, allowSecrets bool) error {
 	switch {
@@ -82,6 +86,9 @@ func Check(res *protocol.Result, allowIncomplete, allowSecrets bool) error {
 // pull request, or returns the one already open for that branch. It
 // pushes Result.CommitSHA, the commit zenith verified, even if the local
 // branch has moved since.
+//
+// For a run on an existing branch (Result.Revision), that pull request has
+// to be open: a commit pushed after it was merged or closed would be lost.
 func Publish(ctx context.Context, o Options) (*Outcome, error) {
 	res := o.Result
 	if err := Check(res, o.AllowIncomplete, o.AllowSecrets); err != nil {
@@ -108,6 +115,9 @@ func Publish(ctx context.Context, o Options) (*Outcome, error) {
 	host, err := NewHost(o.Remote, o.Token, o.HTTPClient)
 	if err != nil {
 		return nil, err
+	}
+	if res.Revision {
+		return update(ctx, o, git, host, log)
 	}
 	base := o.Base
 	if base == "" && res.BaseBranch != "" && res.BaseBranch != res.Branch {
@@ -138,7 +148,7 @@ func Publish(ctx context.Context, o Options) (*Outcome, error) {
 	if _, err := git.Push(ctx, o.Remote.PushURL, res.CommitSHA, res.Branch, gitx.PushOptions{
 		Header: host.PushHeader(), Protocol: o.PushProtocol,
 	}); err != nil {
-		return nil, err
+		return nil, pushError(err, res.Branch)
 	}
 	log(fmt.Sprintf("pushed %s (%s) to %s", res.Branch, short(res.CommitSHA), out.Repo))
 
@@ -162,6 +172,51 @@ func Publish(ctx context.Context, o Options) (*Outcome, error) {
 	}
 	log(fmt.Sprintf("opened #%d: %s", pr.Number, pr.URL))
 	return out, nil
+}
+
+// update pushes a run's commit to the pull request it worked on.
+func update(ctx context.Context, o Options, git gitx.Git, host Host, log func(string)) (*Outcome, error) {
+	res := o.Result
+	pr, err := host.FindOpen(ctx, res.Branch)
+	if err != nil {
+		return nil, err
+	}
+	if pr == nil {
+		return nil, fmt.Errorf("no pull request for %s is open, so there is nothing to update; nothing was pushed", res.Branch)
+	}
+	if pr.HeadSHA != "" {
+		// It also fails when the commit isn't in this repository.
+		if _, err := git.Run(ctx, "merge-base", "--is-ancestor", pr.HeadSHA, res.CommitSHA); err != nil {
+			return nil, movedError(res.Branch, " (it is at "+short(pr.HeadSHA)+")")
+		}
+	}
+	out := &Outcome{
+		V: protocol.Version, Platform: o.Remote.Platform, Repo: o.Remote.Host + "/" + o.Remote.Path,
+		URL: pr.URL, Number: pr.Number, Draft: pr.Draft, Branch: res.Branch, Base: pr.Base, CommitSHA: res.CommitSHA,
+	}
+	// Not a forced push, so the remote refuses it if someone pushed since.
+	if _, err := git.Push(ctx, o.Remote.PushURL, res.CommitSHA, res.Branch, gitx.PushOptions{
+		Header: host.PushHeader(), Protocol: o.PushProtocol,
+	}); err != nil {
+		return nil, pushError(err, res.Branch)
+	}
+	log(fmt.Sprintf("pushed %s to #%d: %s", short(res.CommitSHA), pr.Number, pr.URL))
+	if !pr.Draft && (res.Status != protocol.StatusDone || res.Verified != nil && !*res.Verified) {
+		log("this commit is not verified, and the pull request is not a draft")
+	}
+	return out, nil
+}
+
+func movedError(branch, detail string) error {
+	return fmt.Errorf("%w%s; nothing was pushed. Fetch %s and run again on top of them", ErrBranchMoved, detail, branch)
+}
+
+// pushError explains a push that was refused because the branch moved.
+func pushError(err error, branch string) error {
+	if s := err.Error(); strings.Contains(s, "(fetch first)") || strings.Contains(s, "(non-fast-forward)") {
+		return fmt.Errorf("%w (%w)", movedError(branch, ""), err)
+	}
+	return err
 }
 
 // Body is the pull request description: what the agent says it did, the

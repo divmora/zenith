@@ -68,13 +68,7 @@ func cmdScan(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func readKnown(path string, stdin io.Reader) ([]protocol.Finding, error) {
-	var data []byte
-	var err error
-	if path == "-" {
-		data, err = io.ReadAll(stdin)
-	} else {
-		data, err = os.ReadFile(path)
-	}
+	data, err := readInput(path, stdin)
 	if err != nil {
 		return nil, err
 	}

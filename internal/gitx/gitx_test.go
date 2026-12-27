@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/divmora/zenith/internal/policy"
 )
@@ -172,5 +173,46 @@ func TestDiffWorktree(t *testing.T) {
 	}
 	if after := must("status", "--porcelain"); after != before {
 		t.Errorf("the index changed:\n%s\nwas:\n%s", after, before)
+	}
+}
+
+// An edit of the same size, in the same second as the checkout, must show.
+func TestDiffWorktreeSeesQuickEdits(t *testing.T) {
+	dir := t.TempDir()
+	g := Git{Dir: dir}
+	ctx := context.Background()
+	file := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(file, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "."},
+		{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"},
+	} {
+		if _, err := g.Run(ctx, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Pin the times: the file and the index are as old as each other, and
+	// the edit doesn't change them.
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	index := filepath.Join(dir, ".git", "index")
+	if err := os.Chtimes(file, at, at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Run(ctx, "update-index", "--refresh"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{file, index} {
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, files, err := g.DiffWorktree(ctx, "HEAD"); err != nil || len(files) != 1 {
+		t.Errorf("files = %q, %v", files, err)
 	}
 }
