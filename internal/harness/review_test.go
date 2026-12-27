@@ -19,6 +19,9 @@ func submit(in map[string]any) llmtest.Step {
 	if in["performance_claim"] == nil {
 		in["performance_claim"] = "none"
 	}
+	if in["trade_off"] == nil {
+		in["trade_off"] = "none"
+	}
 	if in["remarks"] == nil {
 		in["remarks"] = []any{}
 	}
@@ -207,6 +210,51 @@ func TestReviewFlagsUnmeasuredPerformanceClaim(t *testing.T) {
 	runReviewed(t, checkedRepo(t, "ok\n"), agent, reviewer, nil)
 	if strings.Contains(reviewer.Requests()[0].Messages[0].Text, hint) {
 		t.Error("hint although something was measured")
+	}
+}
+
+func TestReviewFlagsUnreportedTradeOff(t *testing.T) {
+	agent := llmtest.New(
+		llmtest.Call("1", "run_command", map[string]any{"command": "echo bench before 9 KB/op after 284 KB/op"}),
+		write("a.txt", "one\n"),
+		finish("Dedupe is faster.", true),
+		finish("Dedupe is faster but uses 284 KB instead of 9 KB per call.", true),
+	)
+	reviewer := newReviewer(
+		submit(map[string]any{"performance_claim": "measured", "trade_off": "not_reported"}), // turned down: says so without a remark
+		submit(map[string]any{"performance_claim": "measured", "trade_off": "not_reported", "remarks": []any{remark("other", "medium", "uses 30x more memory")}}),
+		submit(map[string]any{"performance_claim": "measured", "trade_off": "not_reported", "resolved": []string{"R1"}}), // turned down: resolves the only remark
+		submit(map[string]any{"performance_claim": "measured", "trade_off": "reported", "resolved": []string{"R1"}}),
+	)
+	res, _ := runReviewed(t, checkedRepo(t, "ok\n"), agent, reviewer, nil)
+	rev := res.Review
+	if rev.Status != protocol.ReviewCompleted || rev.SentBack != 1 || len(rev.Remarks) != 1 || !rev.Remarks[0].Resolved {
+		t.Fatalf("review = %+v", rev)
+	}
+	reqs := reviewer.Requests()
+	for _, i := range []int{1, 3} {
+		if last := reqs[i].Messages[2].ToolResults[0]; !last.IsError || !strings.Contains(last.Content, "trade_off is not_reported") {
+			t.Errorf("request %d: review without the remark was taken: %+v", i, last)
+		}
+	}
+}
+
+// A gap that the agent admits and can't fix is reported again as low, which
+// ends the rounds but keeps the gap in the result.
+func TestReviewLowersAnAdmittedGap(t *testing.T) {
+	agent := llmtest.New(
+		write("a.txt", "one\n"),
+		finish("Added a.", true),
+		finish("Added a. make test skips package b, and the task forbids changing the Makefile.", true),
+	)
+	reviewer := newReviewer(
+		submit(remarks(remark("check_gap", "medium", "b is not tested"))),
+		submit(map[string]any{"resolved": []string{"R1"}, "remarks": []any{remark("check_gap", "low", "b is not tested")}}),
+	)
+	res, _ := runReviewed(t, checkedRepo(t, "ok\n"), agent, reviewer, nil)
+	open := res.Review.Unresolved()
+	if res.Status != protocol.StatusDone || res.Review.SentBack != 1 || len(open) != 1 || open[0].ID != "R2" || open[0].Severity != protocol.SeverityLow {
+		t.Fatalf("status %s review %+v", res.Status, res.Review)
 	}
 }
 

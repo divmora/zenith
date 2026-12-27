@@ -56,10 +56,14 @@ Each fix round gets `--max-fix-steps` model calls (default 15) before zenith che
 When the checks pass, zenith has the change reviewed before it commits. The reviewer starts fresh: it sees the task,
 the diff, the check results, the commands the agent ran and the agent's summary, but not the agent's conversation, and
 can only read files. It looks for bugs and unintended behaviour changes, for claims in the summary that nothing in the
-run supports (such as "faster" without a measurement), and for checks that were skipped or don't cover the change.
+run supports (such as "faster" without a measurement), for checks that were skipped or don't cover the
+change, and for costs that the command output shows but the summary doesn't mention (such as faster but using far more
+memory).
 
 - Remarks above `low` severity send the work back to the agent, at most `--max-review-rounds` times (default 2, 0 = only
   report). The checks run again after each round, with their own fix attempts, and then the review.
+- `low` is for what a person should know but the agent can't or needn't fix: a gap in the checks that the summary admits
+  and the task rules out fixing, or a debatable reading of the task that changes existing behaviour.
 - The result's `review` has every remark with `resolved` true or false. Open ones are also in the warnings, the commit
   message and the pull request. They don't change the run's status or `verified`.
   A round of fixes can: a run that breaks the checks or reaches a limit while working on remarks ends as failed or over

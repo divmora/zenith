@@ -232,15 +232,20 @@ func (r *runner) recordReview(in tools.ReviewInput) error {
 		}
 		resolved[i] = true
 	}
-	if in.PerformanceClaim == tools.ClaimNotMeasured {
-		isClaim := func(k string) bool { return k == string(protocol.RemarkUnsupportedClaim) }
-		open := slices.ContainsFunc(in.Remarks, func(m tools.RemarkInput) bool { return isClaim(m.Kind) })
+	// open reports whether a remark of this kind is open after this review.
+	open := func(kind protocol.RemarkKind) bool {
 		for i, m := range rev.Remarks {
-			open = open || (isClaim(string(m.Kind)) && !m.Resolved && !resolved[i])
+			if m.Kind == kind && !m.Resolved && !resolved[i] {
+				return true
+			}
 		}
-		if !open {
-			return errors.New("performance_claim is not_measured, but no open remark says so: add one of kind unsupported_claim that quotes the claim")
-		}
+		return slices.ContainsFunc(in.Remarks, func(m tools.RemarkInput) bool { return m.Kind == string(kind) })
+	}
+	if in.PerformanceClaim == tools.ClaimNotMeasured && !open(protocol.RemarkUnsupportedClaim) {
+		return errors.New("performance_claim is not_measured, but no open remark says so: add one of kind unsupported_claim that quotes the claim")
+	}
+	if in.TradeOff == tools.TradeOffNotReported && !open(protocol.RemarkOther) {
+		return errors.New("trade_off is not_reported, but no open remark says so: add one of kind other with the numbers that got worse")
 	}
 	for i := range resolved {
 		rev.Remarks[i].Resolved = true
