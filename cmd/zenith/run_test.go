@@ -438,7 +438,7 @@ func TestReviewFlags(t *testing.T) {
 		llmtest.Call("1", "write_file", map[string]any{"path": "a.txt", "content": "a\n"}),
 		llmtest.Call("2", "finish", map[string]any{"summary": "ok", "success": true}),
 	}
-	review := llmtest.Call("3", "submit_review", map[string]any{"performance_claim": "none", "remarks": []any{
+	review := llmtest.Call("3", "submit_review", map[string]any{"performance_claim": "none", "trade_off": "none", "remarks": []any{
 		map[string]any{"kind": "bug", "severity": "high", "title": "a is wrong", "detail": "it is"}}})
 	script(append(work, review)...)
 	stdout.Reset()

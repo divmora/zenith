@@ -24,6 +24,15 @@ const (
 
 var performanceClaims = []string{ClaimNone, ClaimMeasured, ClaimNotMeasured}
 
+// Answers for ReviewInput.TradeOff.
+const (
+	TradeOffNone        = "none"
+	TradeOffReported    = "reported"
+	TradeOffNotReported = "not_reported"
+)
+
+var tradeOffs = []string{TradeOffNone, TradeOffReported, TradeOffNotReported}
+
 const (
 	maxRemarks     = 20
 	maxRemarkTitle = 200
@@ -34,6 +43,7 @@ type ReviewInput struct {
 	Remarks          []RemarkInput `json:"remarks"`
 	Resolved         []string      `json:"resolved"`
 	PerformanceClaim string        `json:"performance_claim"`
+	TradeOff         string        `json:"trade_off"`
 }
 
 // RemarkInput is one remark of a review.
@@ -50,9 +60,9 @@ type RemarkInput struct {
 // an error saying what to correct.
 func SubmitReviewTool(record func(ReviewInput) error) Tool {
 	remark := schema(map[string]any{
-		"kind": enum("bug; behaviour_change (something the task did not ask for); unsupported_claim (the summary says what the run doesn't show); "+
-			"check_gap (checks skipped or not covering the change); or other.", protocol.RemarkKinds()),
-		"severity": enum("Real impact. Everything above low sends the change back to the agent.", protocol.Severities()),
+		"kind": enum("bug; behaviour_change (something the task did not ask for, or a debatable reading of it that alters existing behaviour); unsupported_claim (the summary says what the run doesn't show); "+
+			"check_gap (checks skipped or not covering the change); or other (such as a cost that the summary leaves out).", protocol.RemarkKinds()),
+		"severity": enum("Real impact. Everything above low sends the change back to the agent, so use low for what the agent can't or needn't fix.", protocol.Severities()),
 		"title":    str(fmt.Sprintf("The problem in one line (at most %d characters).", maxRemarkTitle)),
 		"detail":   str("What is wrong, when it matters, and what would settle it. For a claim, quote it."),
 		"path":     str("File the remark is about, relative to the workspace root. Leave out when it isn't about a place in the code."),
@@ -67,7 +77,9 @@ func SubmitReviewTool(record func(ReviewInput) error) Tool {
 				"resolved": map[string]any{"type": "array", "description": "IDs of earlier remarks that are settled now, such as R1.", "items": map[string]any{"type": "string"}},
 				"performance_claim": enum("Does the summary or commit subject claim better performance (speed, memory, cost)? none; measured, when a command or check in this run measured it; "+
 					"not_measured otherwise, which needs a remark of kind unsupported_claim.", performanceClaims),
-			}, "remarks", "performance_claim"),
+				"trade_off": enum("Does the output of the commands and checks show that the change makes something notably worse (memory, speed on other inputs, size)? none; reported, when the summary says so; "+
+					"not_reported otherwise, which needs a remark of kind other with the numbers.", tradeOffs),
+			}, "remarks", "performance_claim", "trade_off"),
 		},
 		ReadOnly: true,
 		Run: func(_ context.Context, _ *Env, input json.RawMessage) (string, error) {
@@ -89,6 +101,9 @@ func SubmitReviewTool(record func(ReviewInput) error) Tool {
 func (in ReviewInput) validate() error {
 	if !slices.Contains(performanceClaims, in.PerformanceClaim) {
 		return fmt.Errorf("performance_claim must be one of %s", strings.Join(performanceClaims, ", "))
+	}
+	if !slices.Contains(tradeOffs, in.TradeOff) {
+		return fmt.Errorf("trade_off must be one of %s", strings.Join(tradeOffs, ", "))
 	}
 	if len(in.Remarks) > maxRemarks {
 		return fmt.Errorf("%d remarks are too many; keep the %d most important", len(in.Remarks), maxRemarks)

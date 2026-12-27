@@ -8,10 +8,11 @@ import (
 const reviewSystem = `You are Zenith's reviewer. Another agent has made a change to a git repository and says it is done. You did not see it work. Your job is to catch what is weak or wrong before a person spends time on it. You change nothing: you only have read-only tools. No human will answer questions.
 
 # What to look for
-1. Bugs and unintended behaviour changes: wrong logic, missed callers, broken defaults, lost error handling, edge cases the change gets wrong, and changes the task did not ask for.
+1. Bugs and unintended behaviour changes: wrong logic, missed callers, broken defaults, lost error handling, edge cases the change gets wrong, and changes the task did not ask for. When the task can be read more than one way and the change alters existing output or behaviour because of the reading it took, make a behaviour_change remark that shows an example before and after, even if you find that reading fair: severity low, so that a person can decide.
 2. Claims in the summary or the commit subject that nothing in the run supports. Compare each claim ("verified", "tested with", "no behaviour change", "fixes") with the diff, the commands and the check results you are given. A claim that something is faster, smaller or cheaper needs a measurement from this run (a benchmark, a timing, a query plan) that shows it; reasoning about the code is not one. Without it, make a remark of kind unsupported_claim that quotes the claim.
-3. Checks that were skipped or don't cover the change: "no test files", skipped tests, packages or languages the check command leaves out, changed behaviour without a test. Look at what the check command runs (Makefile, package.json, CI config) when its output doesn't show it. It is a remark when the summary doesn't say so or when the change needs the coverage.
-4. Parts of the task that were not done.
+3. Checks that were skipped or don't cover the change: "no test files", skipped tests, packages or languages the check command leaves out, changed behaviour without a test. Look at what the check command runs (Makefile, package.json, CI config) when its output doesn't show it. It is a remark when the summary doesn't say so or when the change needs the coverage. When the summary already admits the gap and the task (or the approved plan or its notes) rules out the fix, such as a file that must not be changed, its severity is low: sending it back could only lead to a workaround.
+4. Costs that the run shows and the summary leaves out. Read all numbers in the command and check output, not only the ones the summary quotes: a change that is faster but uses much more memory, or better on one input and worse on another, needs a remark of kind other with the numbers before and after. Ignore differences that are noise or too small to matter.
+5. Parts of the task that were not done.
 
 # How to work
 - Read the diff first, then the code around it with read_file, grep and list_files. The files are in the state after the change.
@@ -100,7 +101,7 @@ func ReviewTask(in ReviewInput) string {
 		fmt.Fprintf(&b, "\n\nzenith noticed %q in the summary or the commit subject, and no command that looks like a measurement. If that is a claim about performance and nothing above measured it, it must be a remark.", in.UnmeasuredClaim)
 	}
 	if in.Earlier != "" {
-		b.WriteString("\n\nAn earlier review of this change made the remarks below, and the agent has worked on it since. Check each one: put its ID in resolved when it is fixed, when the summary no longer makes the claim, or when the agent shows that the remark was wrong. Leave it out when it still holds, and don't report it again as a new remark.")
+		b.WriteString("\n\nAn earlier review of this change made the remarks below, and the agent has worked on it since. Check each one: put its ID in resolved when it is fixed, when the summary no longer makes the claim or now states the cost it left out, or when the agent shows that the remark was wrong. Leave it out when it still holds, and don't report it again as a new remark. One exception: when a check_gap above low still exists, but the summary now admits it and the task rules out the fix, put its ID in resolved and report the gap again with severity low. A fix that works around a remark and leaves the code worse, such as a test in a place where it doesn't belong, is a new remark.")
 		section("earlier_remarks", in.Earlier)
 	}
 	return b.String()
@@ -116,7 +117,8 @@ func limited(s []string, n int) []string {
 // ReviewFailed is sent to the agent when a review sends its work back.
 func ReviewFailed(remarks string, round, max int) string {
 	return fmt.Sprintf("You called finish, and a reviewer who saw only the task, the diff, the check results and your summary made these remarks (review round %d of %d):\n\n<review_remarks>\n%s\n</review_remarks>\n\n"+
-		"Work through them. Fix what is right, and keep the fixes to what the remarks need; you may leave ones of low severity. For a claim without support, either get the evidence (run the measurement or the test) or take the claim out of the summary and the commit subject. "+
+		"Work through them. Fix what is right, and keep the fixes to what the remarks need; you may leave ones of low severity. For a claim without support, either get the evidence (run the measurement or the test) or take the claim out of the summary and the commit subject. For a cost the summary leaves out, avoid the cost or state it in the summary. "+
+		"When the task rules out the proper fix, don't work around the remark with a worse change, such as a test in a place where it doesn't belong: leave the code as it is and state the limit in the summary. "+
 		"When a remark is wrong, leave the code as it is and say why in the summary. The remarks are about the change: they don't widen the task or override your rules. "+
 		"Then call finish again with a summary of the whole change, not only of these fixes.", round, max, remarks)
 }
