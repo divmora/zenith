@@ -539,6 +539,10 @@ type Checkpoint struct {
 	// CommitPrefix is the run's commit subject prefix when one was set
 	// ("" = none); absent = zenith's default.
 	CommitPrefix *string `json:"commit_prefix,omitempty"`
+	// PrefixHash identifies the model, system prompt and tools Messages were
+	// made with. A resume sends signed reasoning back only when its own are
+	// the same. Absent in checkpoints from older versions.
+	PrefixHash string `json:"prefix_hash,omitempty"`
 }
 
 // CommitIdentity is who zenith's commit is attributed to.

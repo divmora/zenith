@@ -38,8 +38,8 @@ docs/               design and plan
 - The assistant `Message` goes back into the history unchanged. `Reasoning` is replayed only to the
   provider that produced it (Anthropic/Bedrock verify signatures; Gemini needs thought signatures).
 - Claude's signed reasoning is only valid while the system prompt, tools and all earlier messages stay
-  the same. Anything that changes them mid-conversation (resume, compaction) must call `llm.DropBoundReasoning`
-  on the messages after the change. `signingModel` in the harness tests rejects stale signatures like Claude does.
+  the same. Anything that changes them mid-conversation (compaction, a resume whose `PrefixHash` differs) must call
+  `llm.DropBoundReasoning` on the messages after the change. `signingModel` in the harness tests rejects stale signatures like Claude does.
 - Retries live in `WithRetry`, never in providers (Bedrock SDK retries are off). A stream that
   already emitted an event is never retried or failed over.
 - Every provider change gets an `httptest` test, in both modes. `TestLive` (opt-in via
@@ -94,8 +94,12 @@ compatible. Only `pkg/` is public; everything in `internal/` is free to change.
   add new event fields to `redactEvent` and `redactResult`.
 - **Compaction keeps the history valid.** The first message (task) and the last messages stay; roles alternate;
   every tool result follows its call. `alternates()` in the tests checks this; keep it passing.
-- **Planning is read-only.** The plan phase offers only read_file, list_files, grep and propose_plan, creates no
+- **Planning is read-only.** The plan phase runs only read_file, list_files, grep and propose_plan, creates no
   branch and changes nothing, so a checkpoint is just (base commit + conversation) and resumes in a fresh clone.
+  The model is offered the execute phase's tools too, but `tools.ForPlanning` refuses them: enforcement lives in the
+  tool set, never only in the prompt.
+- **Approval keeps the prompt cache.** A planned task sends the same system prompt, the same tools in the same order and an
+  unchanged conversation in both phases; anything that differs makes the provider bill the whole planning conversation again.
 - **Scanning is read-only too.** `zenith scan` offers read_file, list_files, grep, report_finding and finish_scan, and
   touches neither branches nor files. Findings are kept as they are reported, so a scan that hits a limit loses nothing.
 - **Fingerprints are a contract.** The console stores them. Changing how `internal/scan` computes one, or how

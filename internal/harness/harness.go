@@ -14,8 +14,10 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -51,8 +53,10 @@ type Config struct {
 	Model       llm.Client
 	// ModelSpec is the provider:model spec saved in checkpoints.
 	ModelSpec string
-	Tools     *tools.Set // execute phase; nil = tools.Default()
-	PlanTools *tools.Set // plan phase; nil = tools.Planning()
+	// Tools are for the execute phase; nil = tools.Default(). A task whose
+	// plan is approved first offers them, with propose_plan, in both phases;
+	// the plan phase refuses all that aren't read-only (tools.ForPlanning).
+	Tools     *tools.Set
 	ToolEnv   *tools.Env
 	MaxSteps  int // model calls in this invocation; 0 = 100
 	MaxTokens int // tokens over the whole task; 0 = 5,000,000
@@ -175,6 +179,7 @@ const (
 type runner struct {
 	cfg    Config
 	git    gitx.Git
+	tools  *tools.Set // offered in this phase, and what the phase lets run
 	seq    int
 	phase  protocol.Phase
 	usage  protocol.Usage // token totals; cost lives in models
@@ -253,9 +258,6 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 	}
 	if cfg.Tools == nil {
 		cfg.Tools = tools.Default()
-	}
-	if cfg.PlanTools == nil {
-		cfg.PlanTools = tools.Planning()
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -378,11 +380,8 @@ func Run(ctx context.Context, cfg Config) (*protocol.Result, error) {
 
 	runCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
-	set := r.cfg.Tools
-	switch r.phase {
-	case protocol.PhasePlan:
-		set = cfg.PlanTools
-	case protocol.PhaseScan:
+	set := r.tools
+	if r.phase == protocol.PhaseScan {
 		set = r.scanTools()
 	}
 	var out outcome
@@ -547,7 +546,15 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 		}
 	}
 
-	req := &llm.Request{System: prompt.System(r.cfg.ToolEnv.WS.Root, cfg.Persona), Cache: true}
+	r.phase, r.tools = protocol.PhaseExecute, cfg.Tools
+	if planning || cp != nil {
+		plan, execute := cfg.Tools.ForPlanning()
+		r.tools = execute
+		if planning {
+			r.phase, r.tools = protocol.PhasePlan, plan
+		}
+	}
+	req := &llm.Request{System: prompt.System(r.cfg.ToolEnv.WS.Root, cfg.Persona), Tools: r.tools.Defs(), Cache: true}
 	if cp != nil {
 		r.usage = cp.Usage
 		r.usage.Cost, r.usage.Currency, r.usage.Models = nil, "", nil
@@ -555,10 +562,13 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 		r.rounds = cp.Rounds
 		r.result.Plan = cp.Plan
 		req.Messages = append([]llm.Message(nil), cp.Messages...)
-		// Execution has other tools than planning, and a new sandbox can
-		// change the system prompt, so signed reasoning from before the
-		// checkpoint would be rejected (issue #56).
-		llm.DropBoundReasoning(req.Messages)
+		// Keep the conversation exactly as it was when what comes before it
+		// is the same too, so the provider still has it cached (issue #69).
+		// Otherwise, for example when a new sandbox changed the system
+		// prompt, signed reasoning would be rejected (issue #56).
+		if cp.PrefixHash == "" || cp.PrefixHash != r.prefixHash(req) {
+			llm.DropBoundReasoning(req.Messages)
+		}
 	}
 	switch {
 	case cfg.Revise != nil:
@@ -574,12 +584,8 @@ func (r *runner) setup(ctx context.Context) (*llm.Request, []string, error) {
 	}
 
 	if planning {
-		r.phase = protocol.PhasePlan
-		req.Tools = cfg.PlanTools.Defs()
 		return req, warnings, nil
 	}
-	r.phase = protocol.PhaseExecute
-	req.Tools = cfg.Tools.Defs()
 	switch {
 	case cfg.NoVerify:
 	case cfg.Verify != nil:
@@ -895,7 +901,7 @@ const maxCommands = 100
 // recordCommand keeps the shell commands the agent ran, for the result and
 // (with their output) for reviews.
 func (r *runner) recordCommand(c llm.ToolCall, output string) {
-	if c.Name != "run_command" {
+	if c.Name != "run_command" || r.phase == protocol.PhasePlan { // refused while planning
 		return
 	}
 	var in struct {
@@ -936,9 +942,13 @@ func (r *runner) saveCheckpoint(req *llm.Request, plan string) error {
 			CoAuthors: r.cfg.CoAuthors,
 		},
 		CommitPrefix: r.cfg.CommitPrefix,
+		PrefixHash:   r.prefixHash(req),
 	}
-	data, err := json.MarshalIndent(cp, "", "  ")
-	if err != nil {
+	var data bytes.Buffer
+	enc := json.NewEncoder(&data)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false) // would rewrite the tool inputs; see LoadCheckpoint
+	if err := enc.Encode(cp); err != nil {
 		return fmt.Errorf("encode checkpoint: %w", err)
 	}
 	// Write atomically: a resume must never see half a file. The
@@ -948,7 +958,7 @@ func (r *runner) saveCheckpoint(req *llm.Request, plan string) error {
 		return fmt.Errorf("write checkpoint: %w", err)
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
+	if _, err := tmp.Write(data.Bytes()); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write checkpoint: %w", err)
 	}
@@ -961,7 +971,21 @@ func (r *runner) saveCheckpoint(req *llm.Request, plan string) error {
 	return nil
 }
 
-// LoadCheckpoint reads a checkpoint file.
+// prefixHash identifies what the provider sees before the conversation, and
+// the model it is for. While it stays the same, so does the prompt cache, and
+// Claude's signed reasoning is valid.
+func (r *runner) prefixHash(req *llm.Request) string {
+	b, err := json.Marshal([]any{r.cfg.Model.Name(), req.System, req.Tools})
+	if err != nil {
+		return "" // matches nothing
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// LoadCheckpoint reads a checkpoint file. It undoes the indentation of the
+// tool inputs: some providers get them as text, where different whitespace is
+// a different prompt and misses the cache.
 func LoadCheckpoint(path string) (*protocol.Checkpoint, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -970,6 +994,14 @@ func LoadCheckpoint(path string) (*protocol.Checkpoint, error) {
 	var cp protocol.Checkpoint
 	if err := json.Unmarshal(data, &cp); err != nil {
 		return nil, fmt.Errorf("checkpoint %s: %w", path, err)
+	}
+	for _, m := range cp.Messages {
+		for i, c := range m.ToolCalls {
+			var b bytes.Buffer
+			if json.Compact(&b, c.Input) == nil {
+				m.ToolCalls[i].Input = b.Bytes()
+			}
+		}
 	}
 	return &cp, nil
 }
