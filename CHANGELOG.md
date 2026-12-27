@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.0](https://github.com/divmora/zenith/compare/v0.4.2...v0.5.0) (2026-12-27)
+
+
+### Features
+
+* add zenith revise, which continues an existing branch ([#72](https://github.com/divmora/zenith/issues/72)) ([03c7099](https://github.com/divmora/zenith/commit/03c7099a00a6db3add782b268e2c211aa23c36bd))
+* add zenith scan, which reports problems as findings ([#66](https://github.com/divmora/zenith/issues/66)) ([a4be31a](https://github.com/divmora/zenith/commit/a4be31aac8b2beb52c42fd041e1866659048ff47)), refs [#63](https://github.com/divmora/zenith/issues/63)
+* review the change in a separate pass before finishing ([#71](https://github.com/divmora/zenith/issues/71)) ([8b1b180](https://github.com/divmora/zenith/commit/8b1b180c2a4d193706cdbeec6f54d6f58b191dc0))
+
+
+### Bug Fixes
+
+* **harness:** keep the prompt cache when a plan is approved ([#73](https://github.com/divmora/zenith/issues/73)) ([accde26](https://github.com/divmora/zenith/commit/accde2645300dd554fc197fbc0a011dee160a55e)), refs [#69](https://github.com/divmora/zenith/issues/69)
+* **review:** handle admitted gaps, hidden costs and debatable readings ([#75](https://github.com/divmora/zenith/issues/75)) ([851a239](https://github.com/divmora/zenith/commit/851a23992c5b93ea79ddad1a774af558c592fc84)), refs [#74](https://github.com/divmora/zenith/issues/74)
+
 ## [0.4.2](https://github.com/divmora/zenith/compare/v0.4.1...v0.4.2) (2026-12-25)
 
 
